@@ -1,0 +1,38 @@
+# .NET build, publish, and test output
+[Bb]in/
+[Oo]bj/
+artifacts/
+publish/
+TestResults/
+coverage/
+
+# Local IDE files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Local settings, secrets, and keys
+.env
+.env.*
+!.env.example
+appsettings.Local.json
+appsettings.*.Local.json
+secrets.json
+*.key
+*.pem
+*.pfx
+*.p12
+
+# SQL Server data, backups, and local evidence
+*.mdf
+*.ndf
+*.ldf
+*.bak
+*.trn
+/local/
+/private/
+/uploads/
+/evidence/
+*.log
