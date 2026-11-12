@@ -1,0 +1,561 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using AeroGuard.Business.Common;
+using AeroGuard.Business.Missions;
+using AeroGuard.DataAccess.Data;
+using AeroGuard.Models.Constants;
+using AeroGuard.Models.Entities;
+using AeroGuard.Models.Enums;
+using AeroGuard.Models.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+
+namespace AeroGuard.DataAccess.Services;
+
+/// <summary>
+/// Mission and flight use cases (S07). Every read and write is scoped server-side:
+/// PHI = own missions in current unit, SPH = missions of own unit, SUPER_ADMIN = none.
+/// Invisible targets → NotFound (404); visible but not allowed → Forbidden (403).
+/// </summary>
+public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) : IMissionService
+{
+    private static readonly DateOnly MinMissionDate = new(2020, 1, 1);
+    private static readonly int[] AllowedPageSizes = [20, 50, 100];
+
+    private sealed record Actor(Guid Id, string RoleKey, Guid UnitId)
+    {
+        public bool IsSphi => RoleKey == RoleKeys.Sphi;
+    }
+
+    // ---------------- Missions ----------------
+
+    public async Task<ServiceResult<Created<MissionDto>>> CreateAsync(Guid actorId, CreateMissionCommand c, CancellationToken ct = default)
+    {
+        var actor = await LoadActorAsync(actorId, ct);
+        if (actor is null)
+            return ServiceResult<Created<MissionDto>>.Fail(ServiceError.Forbidden);
+        if (actor.RoleKey != RoleKeys.Phi)
+            return ServiceResult<Created<MissionDto>>.Fail(ServiceError.Forbidden,
+                actor.IsSphi ? "SPHI top-level mission creation is not enabled (PERM-G01)." : null);
+
+        var error = ValidateMissionFields(c.Name, c.LocationName, c.MissionDate, c.Notes) ?? ValidateKey(c.IdempotencyKey);
+        if (error is not null)
+            return ServiceResult<Created<MissionDto>>.Fail(ServiceError.Validation, error);
+
+        const string operation = "mission.create";
+        var hash = RequestHash(c.Name!.Trim(), c.LocationName!.Trim(), c.MissionDate!.Value.ToString("yyyy-MM-dd"), c.Notes?.Trim() ?? "");
+        var replay = await ReplayAsync(actor, operation, c.IdempotencyKey, hash, id => GetMissionDtoAsync(actor, id, ct), ct);
+        if (replay is not null)
+            return replay;
+
+        var now = Now();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var sequence = (await db.Database.SqlQuery<long>($"SELECT NEXT VALUE FOR dbo.MissionCodeSequence AS [Value]").ToListAsync(ct)).Single();
+        var mission = new Mission
+        {
+            Id = Guid.NewGuid(),
+            Code = OperationalCodes.Mission(sequence),
+            Name = c.Name.Trim(),
+            LocationName = c.LocationName.Trim(),
+            MissionDate = c.MissionDate.Value,
+            Notes = string.IsNullOrWhiteSpace(c.Notes) ? null : c.Notes.Trim(),
+            State = MissionState.Draft,
+            OrganizationUnitId = actor.UnitId,   // server-derived original group (D16/D59), never client input
+            CreatedByUserId = actor.Id,          // server-derived creator (D26)
+            CreatedAtUtc = now, UpdatedAtUtc = now, StateChangedAtUtc = now,
+        };
+        db.Missions.Add(mission);
+        db.MissionFlightCounters.Add(new MissionFlightCounter { MissionId = mission.Id, LastFlightNo = 0 });
+        Audit(mission, null, "MISSION_CREATED", actor.Id, mission.Code, now);
+        AddReceipt(actor, operation, c.IdempotencyKey, hash, mission.Id, now);
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException) when (c.IdempotencyKey is not null)
+        {
+            // A concurrent request with the same key won the race: replay its result.
+            await tx.RollbackAsync(ct);
+            db.ChangeTracker.Clear();
+            return await ReplayAsync(actor, operation, c.IdempotencyKey, hash, id => GetMissionDtoAsync(actor, id, ct), ct)
+                   ?? ServiceResult<Created<MissionDto>>.Fail(ServiceError.Conflict);
+        }
+
+        return ServiceResult<Created<MissionDto>>.Ok(new Created<MissionDto>((await GetMissionDtoAsync(actor, mission.Id, ct))!, false));
+    }
+
+    public async Task<ServiceResult<PagedResult<MissionDto>>> ListAsync(Guid actorId, MissionQuery q, CancellationToken ct = default)
+    {
+        var actor = await LoadActorAsync(actorId, ct);
+        if (actor is null)
+            return ServiceResult<PagedResult<MissionDto>>.Fail(ServiceError.Forbidden);
+        if (q.Page < 1 || !AllowedPageSizes.Contains(q.PageSize))
+            return ServiceResult<PagedResult<MissionDto>>.Fail(ServiceError.Validation, "page must be >= 1 and pageSize one of 20, 50, 100.");
+        if (q.Search is { Length: > 100 })
+            return ServiceResult<PagedResult<MissionDto>>.Fail(ServiceError.Validation, "search is limited to 100 characters.");
+
+        var query = Visible(actor);
+        if (!string.IsNullOrWhiteSpace(q.State))
+        {
+            if (!Enum.TryParse<MissionState>(q.State, true, out var state) || !Enum.IsDefined(state))
+                return ServiceResult<PagedResult<MissionDto>>.Fail(ServiceError.Validation, "Unknown mission state.");
+            query = query.Where(m => m.State == state);
+        }
+        if (!string.IsNullOrWhiteSpace(q.Search))
+        {
+            var s = q.Search.Trim();
+            query = query.Where(m => m.Name.Contains(s) || m.LocationName.Contains(s) || m.Code.Contains(s));
+        }
+
+        var total = await query.CountAsync(ct);
+        var page = query.OrderByDescending(m => m.CreatedAtUtc).ThenByDescending(m => m.Id)
+            .Skip((q.Page - 1) * q.PageSize).Take(q.PageSize);
+        var items = await ProjectMissionsAsync(actor, page, ct);
+        return ServiceResult<PagedResult<MissionDto>>.Ok(new PagedResult<MissionDto>(items, q.Page, q.PageSize, total));
+    }
+
+    public async Task<ServiceResult<MissionDto>> GetAsync(Guid actorId, string missionCode, CancellationToken ct = default)
+    {
+        var actor = await LoadActorAsync(actorId, ct);
+        if (actor is null)
+            return ServiceResult<MissionDto>.Fail(ServiceError.Forbidden);
+        var dto = OperationalCodes.IsMissionCode(missionCode)
+            ? (await ProjectMissionsAsync(actor, Visible(actor).Where(m => m.Code == missionCode), ct)).SingleOrDefault()
+            : null;
+        return dto is null ? ServiceResult<MissionDto>.Fail(ServiceError.NotFound) : ServiceResult<MissionDto>.Ok(dto);
+    }
+
+    public async Task<ServiceResult<MissionDto>> UpdateAsync(Guid actorId, string missionCode, UpdateMissionCommand c, CancellationToken ct = default)
+    {
+        var (actor, mission, fail) = await LoadMissionForWriteAsync(actorId, missionCode, ct);
+        if (fail is not null)
+            return fail;
+
+        var error = ValidateMissionFields(c.Name, c.LocationName, c.MissionDate, c.Notes);
+        if (error is not null)
+            return ServiceResult<MissionDto>.Fail(ServiceError.Validation, error);
+        if (!TryParseVersion(c.ExpectedVersion, out var expected))
+            return ServiceResult<MissionDto>.Fail(ServiceError.Validation, "expectedVersion is required.");
+        if (!LifecycleRules.MissionEditable(mission!.State))
+            return ServiceResult<MissionDto>.Fail(ServiceError.InvalidState, $"A {mission.State} mission is read-only.");
+        if (!expected.SequenceEqual(mission.RowVersion))
+            return ServiceResult<MissionDto>.Stale(Version(mission.RowVersion));
+
+        var now = Now();
+        db.Entry(mission).Property(m => m.RowVersion).OriginalValue = expected;
+        mission.Name = c.Name!.Trim();
+        mission.LocationName = c.LocationName!.Trim();
+        mission.MissionDate = c.MissionDate!.Value;
+        mission.Notes = string.IsNullOrWhiteSpace(c.Notes) ? null : c.Notes.Trim();
+        mission.UpdatedAtUtc = now;
+        Audit(mission, null, "MISSION_UPDATED", actor!.Id, null, now);
+
+        return await SaveVersionedAsync(mission, () => GetMissionDtoAsync(actor, mission.Id, ct), ct);
+    }
+
+    public async Task<ServiceResult<MissionDto>> TransitionAsync(Guid actorId, string missionCode, TransitionCommand c, CancellationToken ct = default)
+    {
+        var (actor, mission, fail) = await LoadMissionForWriteAsync(actorId, missionCode, ct);
+        if (fail is not null)
+            return fail;
+        if (!Enum.TryParse<MissionState>(c.TargetState, true, out var target) || !Enum.IsDefined(target))
+            return ServiceResult<MissionDto>.Fail(ServiceError.Validation, "Unknown target state.");
+        if (c.Reason is { Length: > 400 })
+            return ServiceResult<MissionDto>.Fail(ServiceError.Validation, "reason is limited to 400 characters.");
+        if (!TryParseVersion(c.ExpectedVersion, out var expected))
+            return ServiceResult<MissionDto>.Fail(ServiceError.Validation, "expectedVersion is required.");
+
+        var decision = LifecycleRules.Mission(mission!.State, target, mission.CreatedByUserId == actor!.Id, actor.IsSphi,
+            !string.IsNullOrWhiteSpace(c.Reason));
+        var refused = Refuse<MissionDto>(decision, $"{mission.State} -> {target} is not an available mission transition.");
+        if (refused is not null)
+            return refused;
+        if (!expected.SequenceEqual(mission.RowVersion))
+            return ServiceResult<MissionDto>.Stale(Version(mission.RowVersion));
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await LockMissionChildrenAsync(mission.Id, ct);
+
+        if (target == MissionState.Completed)
+        {
+            // Completion checklist (minimum): at least one flight and every flight Completed. Full checklist is OPS-G02.
+            var flights = await db.Flights.Where(f => f.MissionId == mission.Id).Select(f => f.State).ToListAsync(ct);
+            if (flights.Count == 0 || flights.Any(s => s != FlightState.Completed))
+                return await RollbackAsync<MissionDto>(tx, ServiceError.InvalidState,
+                    "Completion checklist not met: the mission needs at least one flight and every flight must be Completed.", ct);
+        }
+
+        var now = Now();
+        var from = mission.State;
+        db.Entry(mission).Property(m => m.RowVersion).OriginalValue = expected;
+        mission.State = target;
+        mission.StateChangedAtUtc = now;
+        mission.UpdatedAtUtc = now;
+        Audit(mission, null, "MISSION_STATE_CHANGED", actor.Id, Detail(from, target, c.Reason), now);
+
+        return await SaveVersionedAsync(mission, () => GetMissionDtoAsync(actor, mission.Id, ct), ct, tx);
+    }
+
+    // ---------------- Flights ----------------
+
+    public async Task<ServiceResult<Created<FlightDto>>> CreateFlightAsync(Guid actorId, string missionCode, CreateFlightCommand c, CancellationToken ct = default)
+    {
+        var (actor, mission, fail) = await LoadMissionForWriteAsync(actorId, missionCode, ct);
+        if (fail is not null)
+            return ServiceResult<Created<FlightDto>>.Fail(fail.Error, fail.Detail);
+
+        var error = ValidateNotes(c.Notes) ?? ValidateKey(c.IdempotencyKey);
+        if (error is not null)
+            return ServiceResult<Created<FlightDto>>.Fail(ServiceError.Validation, error);
+
+        var operation = $"flight.create:{mission!.Code}";
+        var hash = RequestHash(mission.Code, c.Notes?.Trim() ?? "");
+        var replay = await ReplayAsync(actor!, operation, c.IdempotencyKey, hash, id => GetFlightDtoAsync(actor!, id, ct), ct);
+        if (replay is not null)
+            return replay;
+
+        var now = Now();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        // Atomic per-mission allocation; also locks the mission's children against concurrent completion.
+        var flightNo = (await db.Database
+            .SqlQuery<int>($"UPDATE dbo.MissionFlightCounters SET LastFlightNo = LastFlightNo + 1 OUTPUT inserted.LastFlightNo AS [Value] WHERE MissionId = {mission.Id}")
+            .ToListAsync(ct)).Single();
+
+        // Re-check the parent state under the lock (flights only while the mission is Active).
+        var parentState = await db.Missions.AsNoTracking().Where(m => m.Id == mission.Id).Select(m => m.State).SingleAsync(ct);
+        if (parentState != MissionState.Active)
+            return await RollbackAsync<Created<FlightDto>>(tx, ServiceError.InvalidState, "Flights can only be added to an Active mission.", ct);
+        if (flightNo > OperationalCodes.MaxFlightsPerMission)
+            return await RollbackAsync<Created<FlightDto>>(tx, ServiceError.Conflict,
+                $"A mission supports at most {OperationalCodes.MaxFlightsPerMission} flights (D25 overflow policy undecided).", ct);
+
+        var flight = new Flight
+        {
+            Id = Guid.NewGuid(),
+            MissionId = mission.Id,
+            FlightNo = flightNo,
+            Code = OperationalCodes.Flight(mission.Code, flightNo),
+            State = FlightState.Planned,
+            Notes = string.IsNullOrWhiteSpace(c.Notes) ? null : c.Notes.Trim(),
+            CapturedAtUtc = null, // set only from real capture evidence (BE-3)
+            CreatedByUserId = actor!.Id,
+            CreatedAtUtc = now, UpdatedAtUtc = now, StateChangedAtUtc = now,
+        };
+        db.Flights.Add(flight);
+        Audit(mission, flight.Id, "FLIGHT_CREATED", actor.Id, flight.Code, now);
+        AddReceipt(actor, operation, c.IdempotencyKey, hash, flight.Id, now);
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException) when (c.IdempotencyKey is not null)
+        {
+            await tx.RollbackAsync(ct);
+            db.ChangeTracker.Clear();
+            return await ReplayAsync(actor, operation, c.IdempotencyKey, hash, id => GetFlightDtoAsync(actor, id, ct), ct)
+                   ?? ServiceResult<Created<FlightDto>>.Fail(ServiceError.Conflict);
+        }
+
+        return ServiceResult<Created<FlightDto>>.Ok(new Created<FlightDto>((await GetFlightDtoAsync(actor, flight.Id, ct))!, false));
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<FlightDto>>> ListFlightsAsync(Guid actorId, string missionCode, CancellationToken ct = default)
+    {
+        var actor = await LoadActorAsync(actorId, ct);
+        if (actor is null)
+            return ServiceResult<IReadOnlyList<FlightDto>>.Fail(ServiceError.Forbidden);
+        var missionId = OperationalCodes.IsMissionCode(missionCode)
+            ? await Visible(actor).Where(m => m.Code == missionCode).Select(m => (Guid?)m.Id).SingleOrDefaultAsync(ct)
+            : null;
+        if (missionId is null)
+            return ServiceResult<IReadOnlyList<FlightDto>>.Fail(ServiceError.NotFound);
+        var flights = await ProjectFlightsAsync(db.Flights.Where(f => f.MissionId == missionId).OrderBy(f => f.FlightNo), ct);
+        return ServiceResult<IReadOnlyList<FlightDto>>.Ok(flights);
+    }
+
+    public async Task<ServiceResult<FlightDto>> GetFlightAsync(Guid actorId, string flightCode, CancellationToken ct = default)
+    {
+        var actor = await LoadActorAsync(actorId, ct);
+        if (actor is null)
+            return ServiceResult<FlightDto>.Fail(ServiceError.Forbidden);
+        var dto = OperationalCodes.IsFlightCode(flightCode)
+            ? (await ProjectFlightsAsync(VisibleFlights(actor).Where(f => f.Code == flightCode), ct)).SingleOrDefault()
+            : null;
+        return dto is null ? ServiceResult<FlightDto>.Fail(ServiceError.NotFound) : ServiceResult<FlightDto>.Ok(dto);
+    }
+
+    public async Task<ServiceResult<FlightDto>> UpdateFlightAsync(Guid actorId, string flightCode, UpdateFlightCommand c, CancellationToken ct = default)
+    {
+        var (actor, flight, mission, fail) = await LoadFlightForWriteAsync(actorId, flightCode, ct);
+        if (fail is not null)
+            return fail;
+        var error = ValidateNotes(c.Notes);
+        if (error is not null)
+            return ServiceResult<FlightDto>.Fail(ServiceError.Validation, error);
+        if (!TryParseVersion(c.ExpectedVersion, out var expected))
+            return ServiceResult<FlightDto>.Fail(ServiceError.Validation, "expectedVersion is required.");
+        if (mission!.State != MissionState.Active || flight!.State == FlightState.Completed)
+            return ServiceResult<FlightDto>.Fail(ServiceError.InvalidState, "Flight details are editable only while the flight is open and the mission is Active.");
+        if (!expected.SequenceEqual(flight.RowVersion))
+            return ServiceResult<FlightDto>.Stale(Version(flight.RowVersion));
+
+        var now = Now();
+        db.Entry(flight).Property(f => f.RowVersion).OriginalValue = expected;
+        flight.Notes = string.IsNullOrWhiteSpace(c.Notes) ? null : c.Notes.Trim();
+        flight.UpdatedAtUtc = now;
+        Audit(mission, flight.Id, "FLIGHT_UPDATED", actor!.Id, null, now);
+        return await SaveVersionedAsync(flight, () => GetFlightDtoAsync(actor, flight.Id, ct), ct);
+    }
+
+    public async Task<ServiceResult<FlightDto>> TransitionFlightAsync(Guid actorId, string flightCode, TransitionCommand c, CancellationToken ct = default)
+    {
+        var (actor, flight, mission, fail) = await LoadFlightForWriteAsync(actorId, flightCode, ct);
+        if (fail is not null)
+            return fail;
+        if (!Enum.TryParse<FlightState>(c.TargetState, true, out var target) || !Enum.IsDefined(target))
+            return ServiceResult<FlightDto>.Fail(ServiceError.Validation, "Unknown target state.");
+        if (c.Reason is { Length: > 400 })
+            return ServiceResult<FlightDto>.Fail(ServiceError.Validation, "reason is limited to 400 characters.");
+        if (!TryParseVersion(c.ExpectedVersion, out var expected))
+            return ServiceResult<FlightDto>.Fail(ServiceError.Validation, "expectedVersion is required.");
+
+        bool isOwner = mission!.CreatedByUserId == actor!.Id, hasReason = !string.IsNullOrWhiteSpace(c.Reason);
+        var refused = Refuse<FlightDto>(LifecycleRules.Flight(flight!.State, target, isOwner, actor.IsSphi, hasReason, mission.State),
+            $"{flight.State} -> {target} is not an available flight transition.");
+        if (refused is not null)
+            return refused;
+        if (!expected.SequenceEqual(flight.RowVersion))
+            return ServiceResult<FlightDto>.Stale(Version(flight.RowVersion));
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await LockMissionChildrenAsync(mission.Id, ct);
+        // D61 parent check, re-evaluated under the lock against the committed parent state.
+        var parentState = await db.Missions.AsNoTracking().Where(m => m.Id == mission.Id).Select(m => m.State).SingleAsync(ct);
+        if (LifecycleRules.Flight(flight.State, target, isOwner, actor.IsSphi, hasReason, parentState) != TransitionDecision.Allowed)
+            return await RollbackAsync<FlightDto>(tx, ServiceError.InvalidState, "The parent mission must be Active.", ct);
+
+        var now = Now();
+        var from = flight.State;
+        db.Entry(flight).Property(f => f.RowVersion).OriginalValue = expected;
+        flight.State = target;
+        flight.StateChangedAtUtc = now;
+        flight.UpdatedAtUtc = now;
+        Audit(mission, flight.Id, "FLIGHT_STATE_CHANGED", actor.Id, Detail(from, target, c.Reason), now);
+        return await SaveVersionedAsync(flight, () => GetFlightDtoAsync(actor, flight.Id, ct), ct, tx);
+    }
+
+    // ---------------- Scope and loading ----------------
+
+    private async Task<Actor?> LoadActorAsync(Guid userId, CancellationToken ct)
+    {
+        var rows = await (from u in db.Users
+                          where u.Id == userId && u.AccountStatus == AccountStatus.Active
+                          join ur in db.UserRoles on u.Id equals ur.UserId
+                          join r in db.Roles on ur.RoleId equals r.Id
+                          select new { u.Id, Role = r.Name, u.OrganizationUnitId }).ToListAsync(ct);
+        if (rows.Count != 1 || rows[0].OrganizationUnitId is null || rows[0].Role is not (RoleKeys.Phi or RoleKeys.Sphi))
+            return null; // SUPER_ADMIN and unit-less accounts have no operational scope
+        return new Actor(rows[0].Id, rows[0].Role!, rows[0].OrganizationUnitId!.Value);
+    }
+
+    /// <summary>PHI: own missions inside the current unit (a transferred PHI loses access). SPH: the unit's missions.</summary>
+    private IQueryable<Mission> Visible(Actor a) => a.IsSphi
+        ? db.Missions.Where(m => m.OrganizationUnitId == a.UnitId)
+        : db.Missions.Where(m => m.CreatedByUserId == a.Id && m.OrganizationUnitId == a.UnitId);
+
+    private IQueryable<Flight> VisibleFlights(Actor a) =>
+        from f in db.Flights join m in Visible(a) on f.MissionId equals m.Id select f;
+
+    private async Task<(Actor?, Mission?, ServiceResult<MissionDto>?)> LoadMissionForWriteAsync(Guid actorId, string code, CancellationToken ct)
+    {
+        var actor = await LoadActorAsync(actorId, ct);
+        if (actor is null)
+            return (null, null, ServiceResult<MissionDto>.Fail(ServiceError.Forbidden));
+        var mission = OperationalCodes.IsMissionCode(code) ? await Visible(actor).SingleOrDefaultAsync(m => m.Code == code, ct) : null;
+        return mission is null ? (actor, null, ServiceResult<MissionDto>.Fail(ServiceError.NotFound)) : (actor, mission, null);
+    }
+
+    private async Task<(Actor?, Flight?, Mission?, ServiceResult<FlightDto>?)> LoadFlightForWriteAsync(Guid actorId, string code, CancellationToken ct)
+    {
+        var actor = await LoadActorAsync(actorId, ct);
+        if (actor is null)
+            return (null, null, null, ServiceResult<FlightDto>.Fail(ServiceError.Forbidden));
+        var flight = OperationalCodes.IsFlightCode(code) ? await VisibleFlights(actor).SingleOrDefaultAsync(f => f.Code == code, ct) : null;
+        if (flight is null)
+            return (actor, null, null, ServiceResult<FlightDto>.Fail(ServiceError.NotFound));
+        var mission = await db.Missions.SingleAsync(m => m.Id == flight.MissionId, ct);
+        return (actor, flight, mission, null);
+    }
+
+    private Task LockMissionChildrenAsync(Guid missionId, CancellationToken ct) =>
+        db.Database.ExecuteSqlAsync($"UPDATE dbo.MissionFlightCounters SET LastFlightNo = LastFlightNo WHERE MissionId = {missionId}", ct);
+
+    // ---------------- Projections ----------------
+
+    private async Task<MissionDto?> GetMissionDtoAsync(Actor actor, Guid id, CancellationToken ct) =>
+        (await ProjectMissionsAsync(actor, db.Missions.Where(m => m.Id == id), ct)).SingleOrDefault();
+
+    private async Task<IReadOnlyList<MissionDto>> ProjectMissionsAsync(Actor actor, IQueryable<Mission> query, CancellationToken ct)
+    {
+        var rows = await (from m in query
+                          join o in db.OrganizationUnits on m.OrganizationUnitId equals o.Id
+                          join u in db.Users on m.CreatedByUserId equals u.Id
+                          select new
+                          {
+                              m.Id, m.Code, m.Name, m.LocationName, m.MissionDate, m.Notes, m.State, UnitCode = o.Code,
+                              Creator = u.PublicUid, m.CreatedByUserId, m.CreatedAtUtc, m.UpdatedAtUtc, m.StateChangedAtUtc,
+                              FlightCount = db.Flights.Count(f => f.MissionId == m.Id), m.RowVersion,
+                          }).AsNoTracking().ToListAsync(ct);
+        return rows.Select(r => new MissionDto(r.Code, r.Name, r.LocationName, r.MissionDate, r.Notes, r.State.ToString(), r.UnitCode,
+            r.Creator, r.CreatedByUserId == actor.Id, r.CreatedAtUtc, r.UpdatedAtUtc, r.StateChangedAtUtc, r.FlightCount,
+            Version(r.RowVersion))).ToList();
+    }
+
+    private async Task<FlightDto?> GetFlightDtoAsync(Actor actor, Guid id, CancellationToken ct) =>
+        (await ProjectFlightsAsync(VisibleFlights(actor).Where(f => f.Id == id), ct)).SingleOrDefault();
+
+    private async Task<IReadOnlyList<FlightDto>> ProjectFlightsAsync(IQueryable<Flight> query, CancellationToken ct)
+    {
+        var rows = await (from f in query
+                          join m in db.Missions on f.MissionId equals m.Id
+                          join u in db.Users on f.CreatedByUserId equals u.Id
+                          select new
+                          {
+                              f.Code, MissionCode = m.Code, f.FlightNo, f.State, f.Notes, f.CapturedAtUtc, Creator = u.PublicUid,
+                              f.CreatedAtUtc, f.UpdatedAtUtc, f.StateChangedAtUtc, f.RowVersion,
+                          }).AsNoTracking().ToListAsync(ct);
+        return rows.Select(r => new FlightDto(r.Code, r.MissionCode, r.FlightNo, r.State.ToString(), r.Notes, r.CapturedAtUtc,
+            r.Creator, r.CreatedAtUtc, r.UpdatedAtUtc, r.StateChangedAtUtc, Version(r.RowVersion))).ToList();
+    }
+
+    // ---------------- Persistence helpers ----------------
+
+    private async Task<ServiceResult<T>> SaveVersionedAsync<T>(object entity, Func<Task<T?>> reload, CancellationToken ct, IDbContextTransaction? tx = null)
+        where T : class
+    {
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            if (tx is not null)
+                await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            if (tx is not null)
+                await tx.RollbackAsync(ct);
+            var entry = db.Entry(entity);
+            await entry.ReloadAsync(ct);
+            db.ChangeTracker.Clear();
+            var current = entry.Property("RowVersion").CurrentValue as byte[];
+            return current is null ? ServiceResult<T>.Fail(ServiceError.NotFound) : ServiceResult<T>.Stale(Version(current));
+        }
+        var value = await reload();
+        return value is null ? ServiceResult<T>.Fail(ServiceError.NotFound) : ServiceResult<T>.Ok(value);
+    }
+
+    private async Task<ServiceResult<Created<T>>?> ReplayAsync<T>(Actor actor, string operation, string? key, byte[] hash,
+        Func<Guid, Task<T?>> load, CancellationToken ct) where T : class
+    {
+        if (key is null)
+            return null;
+        var receipt = await db.IdempotencyRecords.AsNoTracking()
+            .SingleOrDefaultAsync(r => r.ActorUserId == actor.Id && r.Operation == operation && r.Key == key, ct);
+        if (receipt is null)
+            return null;
+        if (!receipt.RequestHash.SequenceEqual(hash))
+            return ServiceResult<Created<T>>.Fail(ServiceError.IdempotencyConflict, "This Idempotency-Key was already used with a different request.");
+        var value = await load(receipt.ResourceId);
+        return value is null
+            ? ServiceResult<Created<T>>.Fail(ServiceError.NotFound)
+            : ServiceResult<Created<T>>.Ok(new Created<T>(value, true));
+    }
+
+    private void AddReceipt(Actor actor, string operation, string? key, byte[] hash, Guid resourceId, DateTime now)
+    {
+        if (key is null)
+            return;
+        db.IdempotencyRecords.Add(new IdempotencyRecord
+        {
+            ActorUserId = actor.Id, Operation = operation, Key = key, RequestHash = hash, ResourceId = resourceId, CreatedAtUtc = now,
+        });
+    }
+
+    private void Audit(Mission mission, Guid? flightId, string action, Guid actorId, string? detail, DateTime now) =>
+        db.OperationalAuditEvents.Add(new OperationalAuditEvent
+        {
+            OrganizationUnitId = mission.OrganizationUnitId, MissionId = mission.Id, FlightId = flightId,
+            Action = action, ActorUserId = actorId, Detail = detail, OccurredAtUtc = now,
+        });
+
+    private static async Task<ServiceResult<T>> RollbackAsync<T>(IDbContextTransaction tx, ServiceError error, string detail, CancellationToken ct)
+    {
+        await tx.RollbackAsync(ct);
+        return ServiceResult<T>.Fail(error, detail);
+    }
+
+    private static ServiceResult<T>? Refuse<T>(TransitionDecision decision, string invalidDetail) => decision switch
+    {
+        TransitionDecision.Allowed => null,
+        TransitionDecision.Forbidden => ServiceResult<T>.Fail(ServiceError.Forbidden),
+        TransitionDecision.ReasonRequired => ServiceResult<T>.Fail(ServiceError.Validation, "A reason is required for this transition."),
+        _ => ServiceResult<T>.Fail(ServiceError.InvalidState, invalidDetail),
+    };
+
+    // ---------------- Validation ----------------
+
+    private DateTime Now() => clock.GetUtcNow().UtcDateTime;
+
+    private string? ValidateMissionFields(string? name, string? location, DateOnly? date, string? notes)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 200)
+            return "name is required (max 200 characters).";
+        if (string.IsNullOrWhiteSpace(location) || location.Trim().Length > 200)
+            return "locationName is required (max 200 characters).";
+        var maxDate = DateOnly.FromDateTime(Now()).AddYears(1);
+        if (date is null || date < MinMissionDate || date > maxDate)
+            return $"missionDate is required and must be between {MinMissionDate:yyyy-MM-dd} and {maxDate:yyyy-MM-dd}.";
+        return ValidateNotes(notes);
+    }
+
+    private static string? ValidateNotes(string? notes) => notes is { Length: > 2000 } ? "notes is limited to 2000 characters." : null;
+
+    private static string? ValidateKey(string? key) =>
+        key is null || KeyPattern().IsMatch(key) ? null : "Idempotency-Key must be 8-64 characters of A-Z, a-z, 0-9, '-' or '_'.";
+
+    [GeneratedRegex("^[A-Za-z0-9_-]{8,64}$")]
+    private static partial Regex KeyPattern();
+
+    private static byte[] RequestHash(params string[] parts) => SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\u001f', parts)));
+
+    private static string Detail<TState>(TState from, TState to, string? reason) where TState : struct, Enum
+    {
+        var text = $"{from}->{to}";
+        if (!string.IsNullOrWhiteSpace(reason))
+            text += $"; reason: {reason.Trim()}";
+        return text.Length > 600 ? text[..600] : text;
+    }
+
+    private static string Version(byte[] rowVersion) => Convert.ToBase64String(rowVersion);
+
+    private static bool TryParseVersion(string? value, out byte[] bytes)
+    {
+        bytes = [];
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+        try
+        {
+            bytes = Convert.FromBase64String(value);
+            return bytes.Length == 8;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+}

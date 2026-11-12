@@ -70,6 +70,31 @@ public class AeroGuardApiFactory : WebApplicationFactory<Program>
         using var scope = Services.CreateScope();
         await scope.ServiceProvider.GetRequiredService<DatabaseSeeder>().SeedAsync();
     }
+
+    /// <summary>Synthetic MOH unit for isolation tests (test-owned data).</summary>
+    public async Task<string> CreateUnitAsync()
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AeroGuardDbContext>();
+        var code = $"T-{Guid.NewGuid():N}"[..12].ToUpperInvariant();
+        db.OrganizationUnits.Add(new Models.Entities.OrganizationUnit
+        {
+            Id = Guid.NewGuid(), Code = code, Name = "Synthetic test unit", CreatedAtUtc = DateTime.UtcNow,
+        });
+        await db.SaveChangesAsync();
+        return code;
+    }
+
+    /// <summary>
+    /// Test arrangement only: upload/AI/review (BE-3+) do not exist yet, so evidence-driven flight states
+    /// are placed directly to exercise the approved Completed/D61 rules.
+    /// </summary>
+    public async Task SetFlightStateAsync(string flightCode, FlightState state)
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AeroGuardDbContext>();
+        await db.Flights.Where(f => f.Code == flightCode).ExecuteUpdateAsync(s => s.SetProperty(f => f.State, state));
+    }
 }
 
 public record TestUser(Guid Id, string PublicUid, string Password);

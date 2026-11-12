@@ -10,6 +10,9 @@ public enum ServiceError
     Forbidden,             // 403 FORBIDDEN (visible target, action not allowed)
     NotFound,              // 404 NOT_FOUND (invisible or unknown target)
     Conflict,              // 409 CONFLICT
+    VersionConflict,       // 409 VERSION_CONFLICT (stale expectedVersion)
+    InvalidState,          // 409 INVALID_STATE (lifecycle does not allow the action)
+    IdempotencyConflict,   // 409 IDEMPOTENCY_CONFLICT (same key, different request)
 }
 
 public record ServiceResult(ServiceError Error = ServiceError.None, string? Detail = null)
@@ -19,9 +22,12 @@ public record ServiceResult(ServiceError Error = ServiceError.None, string? Deta
     public static ServiceResult Fail(ServiceError error, string? detail = null) => new(error, detail);
 }
 
-public record ServiceResult<T>(T? Value, ServiceError Error = ServiceError.None, string? Detail = null)
+/// <param name="CurrentVersion">On VersionConflict: the current version, only for targets the actor may still see.</param>
+public record ServiceResult<T>(T? Value, ServiceError Error = ServiceError.None, string? Detail = null, string? CurrentVersion = null)
 {
     public bool Succeeded => Error == ServiceError.None;
     public static ServiceResult<T> Ok(T value) => new(value);
     public static ServiceResult<T> Fail(ServiceError error, string? detail = null) => new(default, error, detail);
+    public static ServiceResult<T> Stale(string currentVersion) =>
+        new(default, ServiceError.VersionConflict, "The record was changed by someone else. Reload and retry.", currentVersion);
 }
