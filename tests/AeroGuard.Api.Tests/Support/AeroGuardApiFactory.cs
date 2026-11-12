@@ -33,6 +33,8 @@ public class AeroGuardApiFactory : WebApplicationFactory<Program>
             ["RateLimiting:AuthPermitPerMinute"] = AuthPermitPerMinute.ToString(),
             // Tests drive extraction explicitly for their own media; the background worker stays off.
             ["FrameExtraction:WorkerEnabled"] = "false",
+            // Same for AI: tests claim only their own jobs (onlyJobId), so no hosted worker may steal attempts.
+            ["AiInference:WorkerEnabled"] = "false",
         }.Concat(ExtraSettings)));
         builder.ConfigureTestServices(ConfigureTestServices);
     }

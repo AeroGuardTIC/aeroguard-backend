@@ -29,6 +29,7 @@ if (string.IsNullOrWhiteSpace(mediaRoot) || !Path.IsPathFullyQualified(mediaRoot
 // SQL Server + Identity + media. Fails closed on a missing or non-allowlisted connection string.
 builder.Services.AddDataAccess(builder.Configuration);
 builder.Services.AddHostedService<AeroGuard.Api.Workers.FrameExtractionWorker>();
+builder.Services.AddHostedService<AeroGuard.Api.Workers.AnalysisWorker>();
 
 // ---- Authentication: short-lived JWT access token + per-request session check (D48) ----
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.Section));
@@ -109,6 +110,10 @@ if (allowedOrigins.Length > 0)
 }
 
 var app = builder.Build();
+
+// AI mode fails closed against the final configuration: MOCK only in Development, no REAL adapter yet (S08 §08.7).
+AeroGuard.Business.Analysis.AiInferenceOptions.ValidateMode(
+    app.Configuration[$"{AeroGuard.Business.Analysis.AiInferenceOptions.Section}:Mode"], app.Environment.IsDevelopment());
 
 // `dotnet run -- --seed`: idempotent reference data + bootstrap super admin from configuration, then exit.
 if (args.Contains("--seed"))

@@ -79,7 +79,60 @@ Optional: `FrameExtraction:FfmpegPath`, the absolute path of an *approved* ffmpe
 - **No engine → Blocked:** `FRAME_EXTRACTOR_UNAVAILABLE`, zero frames. Nothing is synthesized.
 - **Test media:** generated in memory (real 1×1 PNG; structurally valid JPEG/MP4 containers). It is **not** drone footage. Pipeline tests use a clearly named synthetic extractor double.
 
+## BE-4: AI analysis jobs and detections
+
+Optional setting `AiInference:Mode`: `Disabled` (default) or `Mock`. **Mock** is accepted only in Development; any other mode (including `Real`) fails startup because no REAL adapter exists yet.
+
+| Method | Route | Notes |
+|---|---|---|
+| POST | `/api/v1/flights/{code}/ai-jobs` | `{selectionMode: SINGLE\|SELECTED\|ALL, mediaIds?, frameIds?}`; optional `Idempotency-Key`; 202 (replay 200) |
+| GET | `/api/v1/flights/{code}/ai-jobs` | Jobs of a flight, newest first |
+| GET | `/api/v1/ai-jobs/{id}` | Job with frozen items and full attempt history |
+| GET | `/api/v1/ai-jobs/{id}/detections` | All boxes of all attempts, with source image/frame, provenance and coordinate frame |
+| POST | `/api/v1/ai-jobs/{id}/retry-failed` | New attempt for Failed/Blocked items only (D29/D31); 202 |
+
+Routes are **proposed**; the S11 contract is not frozen. Roles are SPH and PHI with mission scope; SUPER_ADMIN gets 403 and invisible jobs get 404.
+
+- **Manual only:** upload never starts AI.
+- **Selection rules:**
+  - Enqueue needs an Active mission and a Planned, Uploaded or Analyzed flight.
+  - The selection is frozen at enqueue: item IDs plus SHA-256, immutable by trigger.
+  - Eligible sources are this flight's still images and the frames of its Completed extractions. Anything else (another flight, a video original, a missing ID) gives the same 400.
+  - Selections are capped at 500 items (`AiInference:MaxSelection`).
+- **Busy policy:** a request that includes an item already queued or processing in another job is refused with 409. Creation and retry are serialized per flight with an UPDLOCK, and the idempotency receipt is checked before the busy check.
+- **Queue:**
+  - Durable SQL queue on `AnalysisAttempts`, claimed with UPDLOCK/READPAST.
+  - Each claim increments `DeliveryCount`, which also fences the commit: a worker that lost its lease persists nothing.
+  - Transient engine errors and expired leases re-deliver the **same** attempt (D59), up to `MaxDeliveries` (3), then end as `DELIVERY_RETRIES_EXHAUSTED`.
+  - One background worker (`AiInference:WorkerEnabled`).
+- **Processing checks, in order:**
+  - The source is re-hashed; a mismatch is `SOURCE_INTEGRITY_MISMATCH` and an `AI_SOURCE_INTEGRITY_INCIDENT` audit row, with no analysis.
+  - The server reads pixel dimensions from the PNG IHDR or JPEG SOF; if it can't, the result is `IMAGE_DECODE_FAILED`.
+  - Every box is validated: finite values, inside the image, non-empty, confidence in [0,1], unique index. Boxes are never clamped; an invalid result is `RESPONSE_VALIDATION_FAILED`.
+  - No engine configured → `Blocked` with `AI_ENGINE_UNAVAILABLE`.
+- **Detections:**
+  - Pixel XYXY in the stored file's grid: `STORED_PIXEL_XYXY`, origin top-left, EXIF not applied.
+  - Provenance comes from the adapter actually used, never from its output.
+  - Model name and version are stored only when the engine reports them.
+  - Detections are append-only; terminal attempts are immutable.
+- **States** (`Queued/Processing/Completed/Failed/Blocked`; job `Queued/Processing/Partial/Failed/Complete`) are internal and provisional. **No D33 result** (DETECTED / LOW_CONFIDENCE / NO_DETECTION) is computed, and AI completion does not change the D13 flight state.
+- **MOCK:** deterministic boxes derived from the image hash, class `MOCK_CLASS_0`, no model name or version, provenance `MOCK`. It is not AI inference and proves only the plumbing.
+- **Audit events:** `AI_JOB_CREATED`, `AI_JOB_RETRY_REQUESTED`, `AI_ATTEMPT_COMPLETED`, `AI_ATTEMPT_FAILED`, `AI_ATTEMPT_BLOCKED` and `AI_SOURCE_INTEGRITY_INCIDENT`. The processing actor is the requester.
+
 ## Known gaps / items for review
+
+- BE-4:
+  - **No REAL inference.** Kayal's FastAPI contract, Sarvathan's checkpoint hash and class map, applied-configuration fields, the model registry (D32) and service authentication are not handed over. `IAiInferenceAdapter` is an internal contract, not the FastAPI schema.
+  - D33/S52 classification, D34 thresholds, review-priority flag and OPS-G19 flight transitions are not implemented (decisions open).
+  - Decisions for Abi:
+    - busy-image whole-request 409 (vs skip or partial);
+    - Reviewed flights refused for new jobs;
+    - queued work still finishing after a mission completes (S11 race policy);
+    - retry budget (3) and lease (300 s);
+    - requester as the processing audit actor;
+    - Editor/Viewer grants not modelled yet.
+  - EXIF orientation is not applied; the upright frame for overlays is open.
+  - Integrity incidents are recorded and audited; the quarantine and clearance workflow is HELD.
 
 - BE-3:
   - **Frame extraction is BLOCKED.** No FFmpeg binary on this machine; tool choice FFmpeg vs OpenCV not approved; FFmpeg extractor code is untested against a real binary.
