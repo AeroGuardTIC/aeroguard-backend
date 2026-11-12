@@ -20,8 +20,15 @@ builder.Services.AddProblemDetails();
 // Liveness only (no database probe), anonymous by explicit mapping below.
 builder.Services.AddHealthChecks();
 
-// SQL Server + Identity. Fails closed on a missing or non-allowlisted connection string.
+// Media must live outside the application/web root so it can never be served as a static file.
+var mediaRoot = builder.Configuration[$"{AeroGuard.DataAccess.Integrations.MediaStorageOptions.Section}:RootPath"];
+if (string.IsNullOrWhiteSpace(mediaRoot) || !Path.IsPathFullyQualified(mediaRoot)
+    || Path.GetFullPath(mediaRoot).StartsWith(Path.GetFullPath(builder.Environment.ContentRootPath), StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException("MediaStorage:RootPath must be an absolute directory outside the application content root.");
+
+// SQL Server + Identity + media. Fails closed on a missing or non-allowlisted connection string.
 builder.Services.AddDataAccess(builder.Configuration);
+builder.Services.AddHostedService<AeroGuard.Api.Workers.FrameExtractionWorker>();
 
 // ---- Authentication: short-lived JWT access token + per-request session check (D48) ----
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.Section));

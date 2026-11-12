@@ -13,6 +13,9 @@ public enum ServiceError
     VersionConflict,       // 409 VERSION_CONFLICT (stale expectedVersion)
     InvalidState,          // 409 INVALID_STATE (lifecycle does not allow the action)
     IdempotencyConflict,   // 409 IDEMPOTENCY_CONFLICT (same key, different request)
+    PayloadTooLarge,       // 413 MEDIA_TOO_LARGE
+    UnsupportedMedia,      // 415 MEDIA_UNSUPPORTED (bytes are not an accepted format)
+    InvalidMedia,          // 422 MEDIA_INVALID (truncated or corrupted)
 }
 
 public record ServiceResult(ServiceError Error = ServiceError.None, string? Detail = null)

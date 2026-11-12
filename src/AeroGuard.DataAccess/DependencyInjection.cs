@@ -1,6 +1,8 @@
 using AeroGuard.Business.Accounts;
 using AeroGuard.Business.Auth;
+using AeroGuard.Business.Media;
 using AeroGuard.Business.Missions;
+using AeroGuard.DataAccess.Integrations;
 using AeroGuard.Business.Security;
 using AeroGuard.DataAccess.Data;
 using AeroGuard.DataAccess.Identity;
@@ -59,6 +61,16 @@ public static class DependencyInjection
         services.AddScoped<AccountService>();
         services.AddScoped<IAccountService>(sp => sp.GetRequiredService<AccountService>());
         services.AddScoped<IMissionService, MissionService>();
+
+        // BE-3 media: private file storage, replaceable frame-extraction engine, intake service and processor.
+        services.Configure<MediaOptions>(config.GetSection(MediaOptions.Section));
+        var storageOptions = config.GetSection(MediaStorageOptions.Section).Get<MediaStorageOptions>() ?? new MediaStorageOptions();
+        services.AddSingleton<IMediaStorage>(new FileSystemMediaStorage(storageOptions.RootPath));
+        var extraction = config.GetSection(FrameExtractionOptions.Section).Get<FrameExtractionOptions>() ?? new FrameExtractionOptions();
+        services.AddSingleton(extraction);
+        services.TryAddSingleton<IVideoFrameExtractor>(new FfmpegFrameExtractor(extraction));
+        services.AddScoped<IMediaService, MediaService>();
+        services.AddScoped<FrameExtractionProcessor>();
         services.AddScoped<DatabaseSeeder>();
         return services;
     }

@@ -10,6 +10,7 @@ using AeroGuard.Models.Enums;
 using AeroGuard.Models.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Actor = AeroGuard.DataAccess.Services.OperationalActor;
 
 namespace AeroGuard.DataAccess.Services;
 
@@ -22,11 +23,6 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) :
 {
     private static readonly DateOnly MinMissionDate = new(2020, 1, 1);
     private static readonly int[] AllowedPageSizes = [20, 50, 100];
-
-    private sealed record Actor(Guid Id, string RoleKey, Guid UnitId)
-    {
-        public bool IsSphi => RoleKey == RoleKeys.Sphi;
-    }
 
     // ---------------- Missions ----------------
 
@@ -352,25 +348,12 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) :
 
     // ---------------- Scope and loading ----------------
 
-    private async Task<Actor?> LoadActorAsync(Guid userId, CancellationToken ct)
-    {
-        var rows = await (from u in db.Users
-                          where u.Id == userId && u.AccountStatus == AccountStatus.Active
-                          join ur in db.UserRoles on u.Id equals ur.UserId
-                          join r in db.Roles on ur.RoleId equals r.Id
-                          select new { u.Id, Role = r.Name, u.OrganizationUnitId }).ToListAsync(ct);
-        if (rows.Count != 1 || rows[0].OrganizationUnitId is null || rows[0].Role is not (RoleKeys.Phi or RoleKeys.Sphi))
-            return null; // SUPER_ADMIN and unit-less accounts have no operational scope
-        return new Actor(rows[0].Id, rows[0].Role!, rows[0].OrganizationUnitId!.Value);
-    }
+    // Scope rules live in OperationalScope so media and later modules apply exactly the same visibility.
+    private Task<Actor?> LoadActorAsync(Guid userId, CancellationToken ct) => OperationalScope.LoadActorAsync(db, userId, ct);
 
-    /// <summary>PHI: own missions inside the current unit (a transferred PHI loses access). SPH: the unit's missions.</summary>
-    private IQueryable<Mission> Visible(Actor a) => a.IsSphi
-        ? db.Missions.Where(m => m.OrganizationUnitId == a.UnitId)
-        : db.Missions.Where(m => m.CreatedByUserId == a.Id && m.OrganizationUnitId == a.UnitId);
+    private IQueryable<Mission> Visible(Actor a) => OperationalScope.VisibleMissions(db, a);
 
-    private IQueryable<Flight> VisibleFlights(Actor a) =>
-        from f in db.Flights join m in Visible(a) on f.MissionId equals m.Id select f;
+    private IQueryable<Flight> VisibleFlights(Actor a) => OperationalScope.VisibleFlights(db, a);
 
     private async Task<(Actor?, Mission?, ServiceResult<MissionDto>?)> LoadMissionForWriteAsync(Guid actorId, string code, CancellationToken ct)
     {
