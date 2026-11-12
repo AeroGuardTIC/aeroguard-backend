@@ -301,15 +301,17 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
         return jobs.Select(j =>
         {
             var mine = attempts.Where(a => a.JobId == j.Job.Id).ToList();
-            var latestStates = mine.GroupBy(a => a.JobItemId).Select(g => g.MaxBy(a => a.AttemptNumber)!.State)
-                .GroupBy(s => s.ToString()).ToDictionary(g => g.Key, g => g.Count());
+            var latest = mine.GroupBy(a => a.JobItemId).Select(g => g.MaxBy(a => a.AttemptNumber)!.State).ToList();
+            var latestStates = latest.GroupBy(s => s.ToString()).ToDictionary(g => g.Key, g => g.Count());
+            // Derived from the attempts (claims don't touch the job row); the stored State is only a cache.
+            var state = AnalysisRules.Aggregate(latest);
             var itemDtos = withItems
                 ? items.Where(i => i.JobId == j.Job.Id).OrderBy(i => i.Ordinal).Select(i => new AnalysisItemDto(
                     i.Id, i.Ordinal, i.MediaAssetId, i.VideoFrameId, Convert.ToHexString(i.SourceSha256).ToLowerInvariant(),
                     mine.Where(a => a.JobItemId == i.Id).OrderBy(a => a.AttemptNumber).Select(ToDto).ToList())).ToList()
                 : null;
             return new AnalysisJobDto(j.Job.Id, j.FlightCode, j.MissionCode, j.Job.SelectionMode.ToString().ToUpperInvariant(),
-                j.Job.State.ToString(), j.Job.ItemCount, latestStates, j.PublicUid, j.Job.CreatedAtUtc, j.Job.UpdatedAtUtc, itemDtos);
+                state.ToString(), j.Job.ItemCount, latestStates, j.PublicUid, j.Job.CreatedAtUtc, j.Job.UpdatedAtUtc, itemDtos);
         }).ToList();
     }
 

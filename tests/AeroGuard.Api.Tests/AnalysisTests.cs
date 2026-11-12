@@ -553,7 +553,8 @@ public class AnalysisEngineTests(ScriptedAiFactory factory) : AnalysisTestBase(f
 
         Assert.Equal(AnalysisOutcome.LeaseLost, await ProcessOnceAsync(job.Id));
         Assert.Empty(await DetectionsAsync(owner, job.Id));
-        Assert.Equal("Processing", (await GetJobAsync(owner, job.Id)).Items![0].Attempts[0].State);
+        var current = await GetJobAsync(owner, job.Id);
+        Assert.Equal(("Processing", "Processing"), (current.State, current.Items![0].Attempts[0].State)); // single-item job shows Processing mid-flight
     }
 
     [Fact]
