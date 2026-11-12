@@ -1,0 +1,5 @@
+@AeroGuard.Api_HostAddress = http://localhost:5181
+
+GET {{AeroGuard.Api_HostAddress}}/health
+
+###
