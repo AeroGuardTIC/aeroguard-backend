@@ -25,6 +25,10 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
     public DbSet<MediaAsset> MediaAssets => Set<MediaAsset>();
     public DbSet<VideoFrame> VideoFrames => Set<VideoFrame>();
+    public DbSet<AiJob> AiJobs => Set<AiJob>();
+    public DbSet<AiJobItem> AiJobItems => Set<AiJobItem>();
+    public DbSet<AnalysisAttempt> AnalysisAttempts => Set<AnalysisAttempt>();
+    public DbSet<Detection> Detections => Set<Detection>();
 
     public const string MissionCodeSequence = "MissionCodeSequence";
 
@@ -179,6 +183,68 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             // Retry-safe: a frame index can only ever be stored once per video.
             e.HasIndex(x => new { x.MediaAssetId, x.FrameIndex }).IsUnique();
             e.HasOne<MediaAsset>().WithMany().HasForeignKey(x => x.MediaAssetId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // ---- BE-4: AI analysis jobs, frozen items, attempts and detections ----
+        builder.Entity<AiJob>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_AiJobs_Guard"));
+            e.Property(x => x.SelectionMode).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);
+            e.HasIndex(x => new { x.FlightId, x.CreatedAtUtc });
+            e.HasOne<OrganizationUnit>().WithMany().HasForeignKey(x => x.OrganizationUnitId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Flight>().WithMany().HasForeignKey(x => x.FlightId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.RequestedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<AiJobItem>(e =>
+        {
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_AiJobItems_Immutable");
+                t.HasCheckConstraint("CK_AiJobItems_OneSource", 
+                    "([MediaAssetId] IS NOT NULL AND [VideoFrameId] IS NULL) OR ([MediaAssetId] IS NULL AND [VideoFrameId] IS NOT NULL)");
+            });
+            e.Property(x => x.SourceSha256).HasMaxLength(32).IsFixedLength().IsRequired();
+            e.HasIndex(x => new { x.JobId, x.Ordinal }).IsUnique();
+            e.HasOne<AiJob>().WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<MediaAsset>().WithMany().HasForeignKey(x => x.MediaAssetId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<VideoFrame>().WithMany().HasForeignKey(x => x.VideoFrameId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<AnalysisAttempt>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_AnalysisAttempts_Guard"));
+            e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Provenance).HasConversion<string>().HasMaxLength(10);
+            e.Property(x => x.EngineName).HasMaxLength(100);
+            e.Property(x => x.ModelName).HasMaxLength(100);
+            e.Property(x => x.ModelVersion).HasMaxLength(100);
+            e.Property(x => x.FailureCode).HasMaxLength(50);
+            e.Property(x => x.FailureDetail).HasMaxLength(400);
+            // D29: attempt numbers are unique per item, so a manual retry can never duplicate an attempt.
+            e.HasIndex(x => new { x.JobItemId, x.AttemptNumber }).IsUnique();
+            e.HasIndex(x => new { x.State, x.LeaseExpiresUtc });
+            e.HasIndex(x => x.JobId);
+            e.HasOne<AiJob>().WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<AiJobItem>().WithMany().HasForeignKey(x => x.JobItemId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.RequestedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<Detection>(e =>
+        {
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_Detections_AppendOnly");
+                t.HasCheckConstraint("CK_Detections_Box", "[XMin] >= 0 AND [YMin] >= 0 AND [XMax] > [XMin] AND [YMax] > [YMin]");
+                t.HasCheckConstraint("CK_Detections_Confidence", "[Confidence] >= 0 AND [Confidence] <= 1");
+            });
+            e.Property(x => x.ClassName).HasMaxLength(100).IsRequired();
+            e.Property(x => x.Provenance).HasConversion<string>().HasMaxLength(10);
+            // Retry-safe: one box per local index per attempt.
+            e.HasIndex(x => new { x.AttemptId, x.LocalIndex }).IsUnique();
+            e.HasOne<AnalysisAttempt>().WithMany().HasForeignKey(x => x.AttemptId).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

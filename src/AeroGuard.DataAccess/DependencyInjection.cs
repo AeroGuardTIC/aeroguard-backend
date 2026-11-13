@@ -1,4 +1,5 @@
 using AeroGuard.Business.Accounts;
+using AeroGuard.Business.Analysis;
 using AeroGuard.Business.Auth;
 using AeroGuard.Business.Media;
 using AeroGuard.Business.Missions;
@@ -13,6 +14,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 namespace AeroGuard.DataAccess;
 
@@ -71,6 +73,15 @@ public static class DependencyInjection
         services.TryAddSingleton<IVideoFrameExtractor>(new FfmpegFrameExtractor(extraction));
         services.AddScoped<IMediaService, MediaService>();
         services.AddScoped<FrameExtractionProcessor>();
+
+        // BE-4 AI analysis. The mode was validated at startup (MOCK only in Development; no REAL adapter yet).
+        services.Configure<AiInferenceOptions>(config.GetSection(AiInferenceOptions.Section));
+        services.TryAddSingleton<IAiInferenceAdapter>(sp =>
+            string.Equals(sp.GetRequiredService<IOptions<AiInferenceOptions>>().Value.Mode?.Trim(), AiInferenceOptions.ModeMock, StringComparison.OrdinalIgnoreCase)
+                ? new MockInferenceAdapter()
+                : new UnavailableInferenceAdapter());
+        services.AddScoped<IAnalysisService, AnalysisService>();
+        services.AddScoped<AnalysisProcessor>();
         services.AddScoped<DatabaseSeeder>();
         return services;
     }

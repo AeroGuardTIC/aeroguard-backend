@@ -11,20 +11,25 @@ namespace AeroGuard.Api.Tests.Support;
 /// </summary>
 public static class SyntheticMedia
 {
-    /// <summary>A real, decodable 1x1 PNG (valid zlib stream and CRCs). The seed makes the bytes unique.</summary>
-    public static byte[] Png(byte seed = 0)
+    /// <summary>A real, decodable PNG (valid zlib stream and CRCs), 1x1 by default. The seed makes the bytes unique.</summary>
+    public static byte[] Png(byte seed = 0, int width = 1, int height = 1)
     {
         using var ms = new MemoryStream();
         ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
         var ihdr = new byte[13];
-        BinaryPrimitives.WriteUInt32BigEndian(ihdr, 1);
-        BinaryPrimitives.WriteUInt32BigEndian(ihdr.AsSpan(4), 1);
+        BinaryPrimitives.WriteUInt32BigEndian(ihdr, (uint)width);
+        BinaryPrimitives.WriteUInt32BigEndian(ihdr.AsSpan(4), (uint)height);
         ihdr[8] = 8;  // bit depth
         ihdr[9] = 2;  // truecolour RGB
         WriteChunk(ms, "IHDR", ihdr);
         using var raw = new MemoryStream();
         using (var z = new ZLibStream(raw, CompressionLevel.Optimal, leaveOpen: true))
-            z.Write([0x00, seed, (byte)(seed * 7), (byte)(255 - seed)]); // filter byte + one RGB pixel
+            for (var y = 0; y < height; y++)
+            {
+                z.WriteByte(0x00); // filter byte per scanline
+                for (var x = 0; x < width; x++)
+                    z.Write([(byte)(seed + x + y), (byte)(seed * 7 + x), (byte)(255 - seed - y)]);
+            }
         WriteChunk(ms, "IDAT", raw.ToArray());
         WriteChunk(ms, "IEND", []);
         return ms.ToArray();
