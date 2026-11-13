@@ -15,8 +15,20 @@ public static class ApiProblems
         ServiceError.Forbidden => Create(StatusCodes.Status403Forbidden, "FORBIDDEN", "Forbidden", null),
         ServiceError.NotFound => Create(StatusCodes.Status404NotFound, "NOT_FOUND", "Not found", null),
         ServiceError.Conflict => Create(StatusCodes.Status409Conflict, "CONFLICT", "Conflict", detail),
+        ServiceError.VersionConflict => Create(StatusCodes.Status409Conflict, "VERSION_CONFLICT", "Stale version", detail),
+        ServiceError.InvalidState => Create(StatusCodes.Status409Conflict, "INVALID_STATE", "Not allowed in the current state", detail),
+        ServiceError.IdempotencyConflict => Create(StatusCodes.Status409Conflict, "IDEMPOTENCY_CONFLICT", "Idempotency key reuse", detail),
         _ => Create(StatusCodes.Status500InternalServerError, "INTERNAL_ERROR", "Unexpected error", null),
     };
+
+    /// <summary>Error result for a typed service call; on a stale version, includes the current version the actor may see.</summary>
+    public static ObjectResult From<T>(ServiceResult<T> result)
+    {
+        var response = From(result.Error, result.Detail);
+        if (result.CurrentVersion is not null && response.Value is ProblemDetails problem)
+            problem.Extensions["currentVersion"] = result.CurrentVersion;
+        return response;
+    }
 
     public static ObjectResult Create(int status, string code, string title, string? detail)
     {

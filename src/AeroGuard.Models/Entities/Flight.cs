@@ -1,0 +1,23 @@
+using AeroGuard.Models.Enums;
+
+namespace AeroGuard.Models.Entities;
+
+/// <summary>
+/// Flight attempt under exactly one mission. CapturedAtUtc is filled only from real capture evidence
+/// (never fabricated); drone/operator/telemetry references await an approved contract.
+/// </summary>
+public class Flight
+{
+    public Guid Id { get; set; }
+    public Guid MissionId { get; set; }
+    public int FlightNo { get; set; }
+    public required string Code { get; set; }
+    public FlightState State { get; set; }
+    public string? Notes { get; set; }
+    public DateTime? CapturedAtUtc { get; set; }
+    public Guid CreatedByUserId { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public DateTime StateChangedAtUtc { get; set; }
+    public byte[] RowVersion { get; set; } = [];
+}

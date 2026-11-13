@@ -18,6 +18,13 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<AccountSecurityEvent> AccountSecurityEvents => Set<AccountSecurityEvent>();
     public DbSet<RoleChangeRecord> RoleChangeRecords => Set<RoleChangeRecord>();
+    public DbSet<Mission> Missions => Set<Mission>();
+    public DbSet<MissionFlightCounter> MissionFlightCounters => Set<MissionFlightCounter>();
+    public DbSet<Flight> Flights => Set<Flight>();
+    public DbSet<OperationalAuditEvent> OperationalAuditEvents => Set<OperationalAuditEvent>();
+    public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
+
+    public const string MissionCodeSequence = "MissionCodeSequence";
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -80,6 +87,64 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             e.Property(x => x.Reason).HasMaxLength(400).IsRequired();
             e.HasIndex(x => x.UserId);
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // ---- BE-2: missions and flights ----
+        builder.HasSequence<long>(MissionCodeSequence).StartsAt(1).IncrementsBy(1);
+
+        builder.Entity<Mission>(e =>
+        {
+            e.Property(x => x.Code).HasMaxLength(24).IsRequired();
+            e.Property(x => x.Code).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
+            e.HasIndex(x => x.Code).IsUnique();
+            e.Property(x => x.Name).HasMaxLength(200).IsRequired();
+            e.Property(x => x.LocationName).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Notes).HasMaxLength(2000);
+            e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.OrganizationUnitId).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
+            e.Property(x => x.CreatedByUserId).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasIndex(x => new { x.OrganizationUnitId, x.State, x.CreatedAtUtc });
+            e.HasIndex(x => new { x.CreatedByUserId, x.CreatedAtUtc });
+            e.HasOne<OrganizationUnit>().WithMany().HasForeignKey(x => x.OrganizationUnitId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<MissionFlightCounter>(e =>
+        {
+            e.HasKey(x => x.MissionId);
+            e.HasOne<Mission>().WithOne().HasForeignKey<MissionFlightCounter>(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<Flight>(e =>
+        {
+            e.Property(x => x.Code).HasMaxLength(28).IsRequired();
+            e.Property(x => x.Code).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
+            e.HasIndex(x => x.Code).IsUnique();
+            e.HasIndex(x => new { x.MissionId, x.FlightNo }).IsUnique();
+            e.Property(x => x.MissionId).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
+            e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Notes).HasMaxLength(2000);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<OperationalAuditEvent>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_OperationalAuditEvents_AppendOnly"));
+            e.Property(x => x.Action).HasMaxLength(50).IsRequired();
+            e.Property(x => x.Detail).HasMaxLength(600);
+            e.HasIndex(x => new { x.MissionId, x.OccurredAtUtc });
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<IdempotencyRecord>(e =>
+        {
+            e.Property(x => x.Operation).HasMaxLength(40).IsRequired();
+            e.Property(x => x.Key).HasMaxLength(64).IsRequired();
+            e.Property(x => x.RequestHash).HasMaxLength(32).IsFixedLength().IsRequired();
+            e.HasIndex(x => new { x.ActorUserId, x.Operation, x.Key }).IsUnique();
         });
     }
 }

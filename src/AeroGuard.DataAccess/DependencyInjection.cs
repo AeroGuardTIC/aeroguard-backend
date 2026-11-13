@@ -1,5 +1,6 @@
 using AeroGuard.Business.Accounts;
 using AeroGuard.Business.Auth;
+using AeroGuard.Business.Missions;
 using AeroGuard.Business.Security;
 using AeroGuard.DataAccess.Data;
 using AeroGuard.DataAccess.Identity;
@@ -57,6 +58,7 @@ public static class DependencyInjection
         services.AddScoped<IAuthService>(sp => sp.GetRequiredService<AuthService>());
         services.AddScoped<AccountService>();
         services.AddScoped<IAccountService>(sp => sp.GetRequiredService<AccountService>());
+        services.AddScoped<IMissionService, MissionService>();
         services.AddScoped<DatabaseSeeder>();
         return services;
     }

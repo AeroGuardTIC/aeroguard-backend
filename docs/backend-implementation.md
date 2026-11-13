@@ -38,7 +38,36 @@ Migrations are never applied at startup. Review the generated script (`dotnet ef
 | Errors | RFC 7807 ProblemDetails with `code`; unauthenticated → 401 via the challenge handler, never 500; deny-by-default fallback policy |
 | Audit | `AccountSecurityEvents` and `RoleChangeRecords` are append-only (DB triggers); no passwords, tokens or raw failed identifiers stored |
 
+## BE-2: missions and flights
+
+Endpoints (SPH and PHI only; SUPER_ADMIN gets 403, anonymous gets 401):
+
+| Method | Route | Notes |
+|---|---|---|
+| POST | `/api/v1/missions` | PHI owner only (SPHI create default-deny, PERM-G01); optional `Idempotency-Key` header |
+| GET | `/api/v1/missions?state=&search=&page=&pageSize=` | Scoped; pageSize 20/50/100; newest first |
+| GET / PATCH | `/api/v1/missions/{AG-M-000001}` | PATCH needs `expectedVersion`; Draft/Active only |
+| POST | `/api/v1/missions/{code}/transitions` | `{targetState, reason, expectedVersion}` |
+| POST / GET | `/api/v1/missions/{code}/flights` | Create only while mission Active; optional `Idempotency-Key` |
+| GET / PATCH | `/api/v1/flights/{AG-M-000001-F01}` | Notes only; flight open and mission Active |
+| POST | `/api/v1/flights/{code}/transitions` | Reviewed→Completed; Completed→Reviewed (D61, parent Active, reason) |
+
+- **Scope:** PHI sees own missions in its current unit; SPH sees its unit's missions; anything else is 404.
+- **Codes:** D25 codes come from a SQL `SEQUENCE` (missions; gaps allowed) and a per-mission counter row (flights F01–F99; overflow refused).
+- **Mission transitions:** Draft→Active and Active→Completed by owner or SPH. Completion needs ≥1 flight and all flights Completed. Completed→Active (D60 reopen) needs a reason. Completed→Archived is SPH only, with a reason.
+- **Concurrency:** rowversion `expectedVersion` gives 409 `VERSION_CONFLICT` with `currentVersion`. The counter row serializes flight creation, flight reopen and mission completion (OPS-23).
+- **Audit:** append-only `OperationalAuditEvents` in the same transaction. The read endpoint is HELD (CR-AUDIT-01).
+
 ## Known gaps / items for review
+
+- BE-2 unresolved:
+  - Flight Planned→Uploaded→Analyzed→Reviewed triggers (OPS-G19) are not user transitions; BE-3+ will drive them.
+  - Full completion checklist (OPS-G02).
+  - Owner archive *request* workflow (D04/D62) and archive restore destination.
+  - Editor/Viewer mission sharing (S07 §07.4).
+  - Drone/operator/telemetry flight references (no approved contract); mission coordinates.
+  - Persisted state casing (PascalCase strings; S11 to freeze).
+  - Offset pagination (keyset vs offset is T10 C-6).
 
 - **Layering:** use-case services that depend on Identity/EF (`AuthService`, `AccountService`) live in DataAccess and implement Business interfaces. Business holds contracts and pure rules only.
 - **E-mail verification:** no mail delivery channel is configured, so SPH accounts sign in by PublicUid until verified Gmail delivery (S05 D19) is approved and implemented.
