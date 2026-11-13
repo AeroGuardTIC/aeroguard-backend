@@ -18,6 +18,9 @@ public static class ApiProblems
         ServiceError.VersionConflict => Create(StatusCodes.Status409Conflict, "VERSION_CONFLICT", "Stale version", detail),
         ServiceError.InvalidState => Create(StatusCodes.Status409Conflict, "INVALID_STATE", "Not allowed in the current state", detail),
         ServiceError.IdempotencyConflict => Create(StatusCodes.Status409Conflict, "IDEMPOTENCY_CONFLICT", "Idempotency key reuse", detail),
+        ServiceError.PayloadTooLarge => Create(StatusCodes.Status413PayloadTooLarge, "MEDIA_TOO_LARGE", "File too large", detail),
+        ServiceError.UnsupportedMedia => Create(StatusCodes.Status415UnsupportedMediaType, "MEDIA_UNSUPPORTED", "Unsupported media", detail),
+        ServiceError.InvalidMedia => Create(StatusCodes.Status422UnprocessableEntity, "MEDIA_INVALID", "Invalid media", detail),
         _ => Create(StatusCodes.Status500InternalServerError, "INTERNAL_ERROR", "Unexpected error", null),
     };
 

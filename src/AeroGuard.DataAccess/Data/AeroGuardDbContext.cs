@@ -23,6 +23,8 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
     public DbSet<Flight> Flights => Set<Flight>();
     public DbSet<OperationalAuditEvent> OperationalAuditEvents => Set<OperationalAuditEvent>();
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
+    public DbSet<MediaAsset> MediaAssets => Set<MediaAsset>();
+    public DbSet<VideoFrame> VideoFrames => Set<VideoFrame>();
 
     public const string MissionCodeSequence = "MissionCodeSequence";
 
@@ -145,6 +147,38 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             e.Property(x => x.Key).HasMaxLength(64).IsRequired();
             e.Property(x => x.RequestHash).HasMaxLength(32).IsFixedLength().IsRequired();
             e.HasIndex(x => new { x.ActorUserId, x.Operation, x.Key }).IsUnique();
+        });
+
+        // ---- BE-3: media intake and video frames ----
+        builder.Entity<MediaAsset>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_MediaAssets_ImmutableOriginal"));
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.ContentType).HasMaxLength(100).IsRequired();
+            e.Property(x => x.OriginalFileName).HasMaxLength(255).IsRequired();
+            e.Property(x => x.Sha256).HasMaxLength(32).IsFixedLength().IsRequired();
+            e.Property(x => x.StorageKey).HasMaxLength(200).IsRequired();
+            e.HasIndex(x => x.StorageKey).IsUnique();
+            e.Property(x => x.EvidenceSource).HasMaxLength(30).IsRequired();
+            e.Property(x => x.ProcessingState).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.ProcessingError).HasMaxLength(400);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            // D12: identical hashes are *candidates* for review, so this index is deliberately NOT unique.
+            e.HasIndex(x => new { x.FlightId, x.Sha256 });
+            e.HasIndex(x => new { x.Kind, x.ProcessingState });
+            e.HasOne<Flight>().WithMany().HasForeignKey(x => x.FlightId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UploadedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<VideoFrame>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_VideoFrames_Immutable"));
+            e.Property(x => x.Sha256).HasMaxLength(32).IsFixedLength().IsRequired();
+            e.Property(x => x.StorageKey).HasMaxLength(200).IsRequired();
+            e.HasIndex(x => x.StorageKey).IsUnique();
+            // Retry-safe: a frame index can only ever be stored once per video.
+            e.HasIndex(x => new { x.MediaAssetId, x.FrameIndex }).IsUnique();
+            e.HasOne<MediaAsset>().WithMany().HasForeignKey(x => x.MediaAssetId).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

@@ -7,6 +7,7 @@ using AeroGuard.Models.Enums;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -30,8 +31,15 @@ public class AeroGuardApiFactory : WebApplicationFactory<Program>
         builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["RateLimiting:AuthPermitPerMinute"] = AuthPermitPerMinute.ToString(),
-        }));
+            // Tests drive extraction explicitly for their own media; the background worker stays off.
+            ["FrameExtraction:WorkerEnabled"] = "false",
+        }.Concat(ExtraSettings)));
+        builder.ConfigureTestServices(ConfigureTestServices);
     }
+
+    protected virtual IEnumerable<KeyValuePair<string, string?>> ExtraSettings => [];
+
+    protected virtual void ConfigureTestServices(IServiceCollection services) { }
 
     public HttpClient NewClient() => CreateClient(new WebApplicationFactoryClientOptions
     {

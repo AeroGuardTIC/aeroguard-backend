@@ -58,7 +58,35 @@ Endpoints (SPH and PHI only; SUPER_ADMIN gets 403, anonymous gets 401):
 - **Concurrency:** rowversion `expectedVersion` gives 409 `VERSION_CONFLICT` with `currentVersion`. The counter row serializes flight creation, flight reopen and mission completion (OPS-23).
 - **Audit:** append-only `OperationalAuditEvents` in the same transaction. The read endpoint is HELD (CR-AUDIT-01).
 
+## BE-3: media intake and frame extraction
+
+Additional user-secret: `MediaStorage:RootPath`, an absolute directory **outside** the API content root (startup refuses otherwise).
+Optional: `FrameExtraction:FfmpegPath`, the absolute path of an *approved* ffmpeg binary.
+
+| Method | Route | Notes |
+|---|---|---|
+| POST | `/api/v1/flights/{code}/media` | multipart `file` part, streamed; optional `Idempotency-Key` |
+| GET | `/api/v1/flights/{code}/media` | List a flight's media |
+| GET | `/api/v1/media/{id}` / `/content` | Metadata / protected bytes (`no-store`, `nosniff`, range support) |
+| GET | `/api/v1/media/{id}/frames`, `/api/v1/frames/{id}/content` | Extracted frames |
+| POST | `/api/v1/media/{id}/extract-frames` | Re-queue a Failed/Blocked video (202) |
+
+- **Format check:** by bytes, never by name or client type. JPEG (SOI/EOI), PNG (IHDR/IEND), MP4/MOV (ISO BMFF boxes must tile the file; ftyp, moov and mdat required). Unsupported → 415, corrupt/truncated → 422, too large → 413 (`Media:MaxImageBytes` 25,000,000; `Media:MaxVideoBytes` 2,000,000,000).
+- **Storage:** streamed to a staging file with incremental SHA-256 and a hard size cap. Promoted under a server-generated key (`originals/yyyy/MM/{guid}.ext`) and never overwritten. Keys and paths are never returned. Keys are allowlisted and resolved strictly under the root.
+- **Database guarantees:** originals are immutable (hash, size, key, flight, uploader) and undeletable; frames are fully immutable. The D12 `(FlightId, Sha256)` index is non-unique: identical bytes are flagged `duplicateOfMediaId`, not rejected.
+- **Upload rules:** allowed only for an Active mission and a flight not yet Reviewed/Completed. Upload does **not** change the D13 flight state (OPS-G19) and does **not** start AI.
+- **Frame extraction:** `IVideoFrameExtractor` is replaceable. The FFmpeg CLI implementation (select + showinfo, exact `pts_time` per frame, default 5 s interval) runs only with a configured binary. A background worker claims one video at a time (UPDLOCK/READPAST lease, stale-lease recovery); `(MediaAssetId, FrameIndex)` is unique, so retries never duplicate frames.
+- **No engine → Blocked:** `FRAME_EXTRACTOR_UNAVAILABLE`, zero frames. Nothing is synthesized.
+- **Test media:** generated in memory (real 1×1 PNG; structurally valid JPEG/MP4 containers). It is **not** drone footage. Pipeline tests use a clearly named synthetic extractor double.
+
 ## Known gaps / items for review
+
+- BE-3:
+  - **Frame extraction is BLOCKED.** No FFmpeg binary on this machine; tool choice FFmpeg vs OpenCV not approved; FFmpeg extractor code is untested against a real binary.
+  - Python 3.12 with OpenCV (`cv2`) exists locally and is an unapproved alternative.
+  - No real drone video/telemetry sample has been processed. `CapturedAtUtc` and GPS stay empty until trustworthy metadata parsing is approved.
+  - Frame-extraction audit rows use the uploader as actor (system action on their behalf).
+  - Storage is local disk; cloud/object storage and retention are D42–D44 G6 items.
 
 - BE-2 unresolved:
   - Flight Planned→Uploaded→Analyzed→Reviewed triggers (OPS-G19) are not user transitions; BE-3+ will drive them.
