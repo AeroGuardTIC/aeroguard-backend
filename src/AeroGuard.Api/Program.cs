@@ -1,3 +1,13 @@
+using System.Threading.RateLimiting;
+using AeroGuard.Api.Infrastructure;
+using AeroGuard.Api.Security;
+using AeroGuard.Business.Auth;
+using AeroGuard.DataAccess;
+using AeroGuard.DataAccess.Seeding;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.IdentityModel.Tokens;
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
@@ -7,28 +17,125 @@ builder.Services.AddOpenApi();
 // RFC 7807 ProblemDetails for errors and empty error responses; no stack traces outside Development.
 builder.Services.AddProblemDetails();
 
-// Liveness only: no database probe until B1-DEV-DB is approved.
+// Liveness only (no database probe), anonymous by explicit mapping below.
 builder.Services.AddHealthChecks();
 
-// EC-03 Option A: no authenticated FallbackPolicy until an approved authentication scheme exists
-// (without a challenge handler it would return 500 instead of 401).
+// SQL Server + Identity. Fails closed on a missing or non-allowlisted connection string.
+builder.Services.AddDataAccess(builder.Configuration);
+
+// ---- Authentication: short-lived JWT access token + per-request session check (D48) ----
+builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.Section));
+var jwt = builder.Configuration.GetSection(JwtOptions.Section).Get<JwtOptions>() ?? new JwtOptions();
+var signingKey = jwt.GetKey(); // throws at startup when the key is missing or too short
+builder.Services.AddSingleton<ITokenIssuer, JwtTokenIssuer>();
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(o =>
+    {
+        o.MapInboundClaims = false;
+        o.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = jwt.Issuer,
+            ValidateAudience = true,
+            ValidAudience = jwt.Audience,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = signingKey,
+            ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromSeconds(30),
+            NameClaimType = AeroGuardClaims.Subject,
+            RoleClaimType = AeroGuardClaims.Role,
+        };
+        o.Events = new JwtBearerEvents
+        {
+            // Logout, revocation, role change, password change or disable reject earlier tokens immediately.
+            OnTokenValidated = async ctx =>
+            {
+                var principal = ctx.Principal;
+                var ok = Guid.TryParse(principal?.FindFirst(AeroGuardClaims.Subject)?.Value, out var userId)
+                         & Guid.TryParse(principal?.FindFirst(AeroGuardClaims.Session)?.Value, out var sessionId);
+                var auth = ctx.HttpContext.RequestServices.GetRequiredService<IAuthService>();
+                if (!ok || !await auth.IsSessionActiveAsync(userId, sessionId, ctx.HttpContext.RequestAborted))
+                    ctx.Fail("Session is no longer active.");
+            },
+            // Always a handled 401 ProblemDetails, never a 500.
+            OnChallenge = async ctx =>
+            {
+                ctx.HandleResponse();
+                await ApiProblems.WriteAsync(ctx.HttpContext, StatusCodes.Status401Unauthorized, "AUTHENTICATION_REQUIRED", "Authentication required");
+            },
+            OnForbidden = ctx =>
+                ApiProblems.WriteAsync(ctx.HttpContext, StatusCodes.Status403Forbidden, "FORBIDDEN", "Forbidden"),
+        };
+    });
+
+// Deny by default: every endpoint requires an authenticated user unless explicitly [AllowAnonymous].
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
+
+// ---- Abuse protection for anonymous auth endpoints (D55 complements Identity lockout) ----
+builder.Services.AddRateLimiter(o =>
+{
+    o.OnRejected = (ctx, _) => new ValueTask(
+        ApiProblems.WriteAsync(ctx.HttpContext, StatusCodes.Status429TooManyRequests, "RATE_LIMITED", "Too many requests"));
+    o.AddPolicy(RateLimitPolicies.Auth, http => RateLimitPartition.GetFixedWindowLimiter(
+        http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = http.RequestServices.GetRequiredService<IConfiguration>().GetValue("RateLimiting:AuthPermitPerMinute", 10),
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+        }));
+});
+
+// ---- CORS for the Angular app: explicit origins only, credentials allowed for the refresh cookie ----
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+if (allowedOrigins.Length > 0)
+{
+    builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
+        .WithOrigins(allowedOrigins)
+        .WithHeaders("Authorization", "Content-Type", AuthCookies.CsrfHeader)
+        .WithMethods("GET", "POST", "PUT", "PATCH", "DELETE")
+        .AllowCredentials()));
+}
 
 var app = builder.Build();
+
+// `dotnet run -- --seed`: idempotent reference data + bootstrap super admin from configuration, then exit.
+if (args.Contains("--seed"))
+{
+    using var scope = app.Services.CreateScope();
+    foreach (var line in await scope.ServiceProvider.GetRequiredService<DatabaseSeeder>().SeedAsync())
+        Console.WriteLine($"seed: {line}");
+    return;
+}
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 
+if (!app.Environment.IsDevelopment())
+    app.UseHsts();
+
 // OpenAPI document is Development-only; never mapped in Production.
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi();
+    app.MapOpenApi().AllowAnonymous();
 }
 
 app.UseHttpsRedirection();
 
+if (allowedOrigins.Length > 0)
+    app.UseCors();
+
+app.UseRateLimiter();
+app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health").AllowAnonymous();
 app.MapControllers();
 
 app.Run();
+
+public partial class Program;

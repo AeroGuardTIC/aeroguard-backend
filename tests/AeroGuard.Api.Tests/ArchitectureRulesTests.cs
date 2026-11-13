@@ -50,6 +50,22 @@ public class ArchitectureRulesTests
         Assert.Contains("AeroGuard.Business", ReadProjectReferences("AeroGuard.Api"));
     }
 
+    [Theory]
+    [InlineData("AeroGuard.Business")]
+    [InlineData("AeroGuard.Models")]
+    public void Business_and_Models_have_no_persistence_packages(string project)
+    {
+        // S03 §03.2: no EF Core, Identity store or SQL client outside DataAccess.
+        var csproj = Path.Combine(SrcRoot, project, project + ".csproj");
+        var packages = XDocument.Load(csproj).Descendants("PackageReference")
+            .Select(p => (string?)p.Attribute("Include") ?? string.Empty);
+        var forbidden = packages.Where(p =>
+            p.StartsWith("Microsoft.EntityFrameworkCore", StringComparison.OrdinalIgnoreCase)
+            || p.StartsWith("Microsoft.AspNetCore.Identity", StringComparison.OrdinalIgnoreCase)
+            || p.Contains("SqlClient", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.True(forbidden.Length == 0, $"{project} references persistence packages: {string.Join(", ", forbidden)}");
+    }
+
     private static string[] ReadProjectReferences(string project)
     {
         var csproj = Path.Combine(SrcRoot, project, project + ".csproj");
