@@ -82,6 +82,7 @@ public static class DependencyInjection
                 : new UnavailableInferenceAdapter());
         services.AddScoped<IAnalysisService, AnalysisService>();
         services.AddScoped<AnalysisProcessor>();
+        services.AddScoped<AeroGuard.Business.Dashboard.IDashboardService, DashboardService>();
         services.AddScoped<DatabaseSeeder>();
         return services;
     }
