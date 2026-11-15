@@ -21,6 +21,41 @@ dotnet test                                            # integration tests use t
 
 Migrations are never applied at startup. Review the generated script (`dotnet ef migrations script`) before `database update`.
 
+### Test isolation (ISO-1)
+
+- Integration tests use only `(localdb)\MSSQLLocalDB` / `AeroGuard_Test` and `D:\AeroGuardTIC\media-store-test`. They never use the development `AeroGuard` catalog or media store (`tests/.../Support/TestEnvironment.cs`).
+- **Before any test host exists**, the factory's static constructor does three things:
+  - validates these targets;
+  - sets them as process environment variables, which override appsettings and user-secrets. Inside the test process `Database:AllowedDatabases` becomes exactly `[AeroGuard_Test]`, so the app's own guard refuses the dev catalog.
+  - rebuilds the configuration sources (appsettings, then user-secrets, then environment) to prove the test values win.
+- The fixture constructor then applies the existing migrations to `AeroGuard_Test` only. The catalog is created if missing and is never dropped.
+- During `Build()`, the effective configuration is checked again (a mismatch means no host is built), and the background workers are removed from test hosts.
+- After start, the resolved database connection and media root are re-checked as defense in depth.
+- Nothing is deleted or reset automatically. Any cleanup of `AeroGuard_Test` is a separate, manually approved step. Run one `dotnet test` process at a time.
+- First-time seeding is serialized per test process (a semaphore in `AeroGuardApiFactory`), because parallel first-time seeding of an empty catalog raced on the Identity unique indexes.
+
+**Fresh-catalog runs (opt-in).** Setting `AEROGUARD_TEST_DATABASE=AeroGuard_Test_FreshNN` (exactly that pattern; anything else fails the run) points the tests at a new catalog and a new media root `D:\AeroGuardTIC\media-store-test-freshNN`. The run refuses to start if the catalog already exists or the media root is not empty, so it always exercises first-time migration and seeding. Leaving the variable unset keeps `AeroGuard_Test`.
+
+**Verification record (2026-11-13/14, local LocalDB).**
+
+| Run | Target | Result |
+|---|---|---|
+| Original run 1 | `AeroGuard_Test` (new) | FAILED: 67 passed / 17 failed, from parallel first-time seeding races. Fixed by the seeding semaphore. |
+| Corrected regression runs ×3 | `AeroGuard_Test` | 84/84 passed each, exit 0 |
+| Fresh01, Fresh02 | `AeroGuard_Test_Fresh01`, `AeroGuard_Test_Fresh02` (new catalogs, parallel test classes) | 84/84 passed each, exit 0. Each had 4 migrations, 13/13 triggers enabled, 3 roles, and no duplicate role names, user names or unit codes. |
+
+- No seeding race errors appeared in either fresh run: no duplicate role-name or email index violations, and no "Sequence contains no elements".
+- Duplicate-key messages on `IdempotencyRecords` are expected. The idempotency tests send concurrent duplicate requests on purpose, and the API resolves the clash.
+- Before/after checks on every run found no change in:
+  - the dev `AeroGuard` catalog (row counts per table)
+  - the `AeroGuard_Test` catalog (row counts per table)
+  - the dev media store (568 files) and `media-store-test` (266 files), compared by SHA-256
+- Every detection in these runs is MOCK (Fresh runs: 38 MOCK, 0 REAL). Nothing here is evidence of REAL inference.
+- **Limitations:**
+  - Passing runs show the race did not occur. The guarantee comes from the semaphore, not from the test count.
+  - Isolation is per test process, so two concurrent `dotnet test` processes on the same catalog are not supported.
+  - The fresh catalogs and media roots are kept as evidence until a manually approved cleanup.
+
 ## Decisions implemented
 
 | Area | Implementation |

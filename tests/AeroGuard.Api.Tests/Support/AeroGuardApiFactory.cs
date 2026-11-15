@@ -11,22 +11,38 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace AeroGuard.Api.Tests.Support;
 
 /// <summary>
-/// In-process API host against the real local SQL Server "AeroGuard" development database
-/// (connection string and JWT key from user-secrets). Tests create their own synthetic users.
+/// In-process API host against the ISOLATED SQL Server "AeroGuard_Test" catalog and media-store-test (ISO-1;
+/// see TestEnvironment). JWT key and bootstrap settings come from user-secrets. Tests create synthetic data only.
 /// </summary>
 public class AeroGuardApiFactory : WebApplicationFactory<Program>
 {
     public const string Unit = DatabaseSeeder.DevUnitCode;
     public const string TestPassword = "correct-horse-battery-staple-01";
 
+    // One seed per test process, shared by every factory type: parallel first-time seeding of a fresh
+    // AeroGuard_Test raced on AspNetRoles/AspNetUsers unique indexes (ISO-1 run 1).
+    private static readonly SemaphoreSlim SeedGate = new(1, 1);
+    private static volatile bool _seeded;
+
+    private static readonly Type[] TestDisabledWorkers = [typeof(Workers.FrameExtractionWorker), typeof(Workers.AnalysisWorker)];
+
+    // ISO-1 step 1: validate targets, redirect database + media, prove config precedence. No host exists yet.
+    static AeroGuardApiFactory() => TestEnvironment.Apply();
+
+    // ISO-1 step 2: migrate AeroGuard_Test (only) when the fixture is constructed, before any host is built.
+    public AeroGuardApiFactory() => TestEnvironment.EnsureMigrated();
+
     protected virtual int AuthPermitPerMinute => 100_000;
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        // ISO-1 step 4: runs inside Build(); a mismatch throws, so the host is never built or started.
+        builder.ConfigureServices((context, _) => TestEnvironment.VerifyEffectiveConfiguration(context.Configuration));
         builder.UseEnvironment("Development");
         builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -36,7 +52,22 @@ public class AeroGuardApiFactory : WebApplicationFactory<Program>
             // Same for AI: tests claim only their own jobs (onlyJobId), so no hosted worker may steal attempts.
             ["AiInference:WorkerEnabled"] = "false",
         }.Concat(ExtraSettings)));
-        builder.ConfigureTestServices(ConfigureTestServices);
+        builder.ConfigureTestServices(services =>
+        {
+            // Background workers never run in test hosts; tests drive processors explicitly for their own records.
+            TestEnvironment.RemoveBackgroundWorkers(services, TestDisabledWorkers);
+            ConfigureTestServices(services);
+        });
+    }
+
+    // ISO-1 step 6 (defense in depth only): with minimal hosting the host is already started here; the gates are steps 1-4.
+    protected override IHost CreateHost(IHostBuilder builder)
+    {
+        var host = base.CreateHost(builder);
+        TestEnvironment.VerifyResolvedServices(host.Services);
+        if (host.Services.GetServices<IHostedService>().Any(s => TestDisabledWorkers.Contains(s.GetType())))
+            throw new InvalidOperationException("ISO-1 isolation guard failed: a background worker is running in a test host.");
+        return host;
     }
 
     protected virtual IEnumerable<KeyValuePair<string, string?>> ExtraSettings => [];
@@ -53,6 +84,7 @@ public class AeroGuardApiFactory : WebApplicationFactory<Program>
     /// <summary>Creates an active, ready-to-login synthetic user directly (test arrangement only).</summary>
     public async Task<TestUser> CreateUserAsync(string roleKey, string? email = null, bool emailConfirmed = false, string unitCode = Unit)
     {
+        await EnsureSeededAsync(); // roles and the MOH-DEV-01 unit must exist; also for tests that never seed explicitly
         using var scope = Services.CreateScope();
         var sp = scope.ServiceProvider;
         var db = sp.GetRequiredService<AeroGuardDbContext>();
@@ -77,8 +109,21 @@ public class AeroGuardApiFactory : WebApplicationFactory<Program>
 
     public async Task EnsureSeededAsync()
     {
-        using var scope = Services.CreateScope();
-        await scope.ServiceProvider.GetRequiredService<DatabaseSeeder>().SeedAsync();
+        if (_seeded)
+            return;
+        await SeedGate.WaitAsync();
+        try
+        {
+            if (_seeded)
+                return;
+            using var scope = Services.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<DatabaseSeeder>().SeedAsync();
+            _seeded = true; // only after SeedAsync succeeded; a failure leaves it false so the next caller retries
+        }
+        finally
+        {
+            SeedGate.Release();
+        }
     }
 
     /// <summary>Synthetic MOH unit for isolation tests (test-owned data).</summary>
