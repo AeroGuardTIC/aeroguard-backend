@@ -38,14 +38,14 @@ public class AuthService(
         var user = await FindForLoginAsync(command.Identifier.Trim());
         if (user is null)
         {
-            _dummyHash ??= users.PasswordHasher.HashPassword(DummyUser, "not-a-real-password-placeholder");
-            users.PasswordHasher.VerifyHashedPassword(DummyUser, _dummyHash, command.Password);
+            BurnHash(command.Password);
             await RecordAsync(null, "LOGIN_FAILED", null, "unknown identifier", ct);
             return LoginInvalid();
         }
 
         if (await users.IsLockedOutAsync(user))
         {
+            BurnHash(command.Password); // same cost as a real check, so lockout state is not visible by timing
             await RecordAsync(user.Id, "LOGIN_LOCKED_OUT", null, null, ct);
             return LoginInvalid();
         }
@@ -200,6 +200,7 @@ public class AuthService(
             || user.TemporaryPasswordExpiresAtUtc is null || user.TemporaryPasswordExpiresAtUtc <= now
             || await users.IsLockedOutAsync(user))
         {
+            BurnHash(command.TemporaryPassword); // unknown and ineligible accounts cost the same as a real check
             await RecordAsync(user?.Id, "FIRST_LOGIN_FAILED", null, null, ct);
             return ServiceResult.Fail(ServiceError.LoginInvalid);
         }
@@ -300,6 +301,13 @@ public class AuthService(
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAtUtc, now), ct);
         await db.AuthSessions.Where(s => sessionIds.Contains(s.Id))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAtUtc, now).SetProperty(x => x.RevocationReason, reason), ct);
+    }
+
+    /// <summary>Spends one password-hash verification so failure paths match the timing of a real check.</summary>
+    private void BurnHash(string password)
+    {
+        _dummyHash ??= users.PasswordHasher.HashPassword(DummyUser, "not-a-real-password-placeholder");
+        users.PasswordHasher.VerifyHashedPassword(DummyUser, _dummyHash, password);
     }
 
     private void Record(Guid? userId, string type, Guid? actor, string? detail, DateTime now) =>

@@ -169,8 +169,10 @@ SELECT Id, DeliveryCount FROM @claimed;").ToListAsync(ct);
     private async Task<(byte[] Bytes, string ContentType)?> LoadSourceAsync(AiJobItem item, CancellationToken ct)
     {
         var source = item.MediaAssetId is { } mediaId
-            ? await db.MediaAssets.Where(a => a.Id == mediaId).Select(a => new { a.StorageKey, a.ContentType }).SingleAsync(ct)
-            : await db.VideoFrames.Where(f => f.Id == item.VideoFrameId).Select(f => new { f.StorageKey, ContentType = "image/png" }).SingleAsync(ct);
+            ? await db.MediaAssets.Where(a => a.Id == mediaId).Select(a => new { a.StorageKey, a.ContentType }).SingleOrDefaultAsync(ct)
+            : await db.VideoFrames.Where(f => f.Id == item.VideoFrameId).Select(f => new { f.StorageKey, ContentType = "image/png" }).SingleOrDefaultAsync(ct);
+        if (source is null)
+            return null;
         try
         {
             // shortcut: whole image in memory (images ≤ 25 MB, one worker per D31); stream if concurrency grows.
@@ -179,8 +181,9 @@ SELECT Id, DeliveryCount FROM @claimed;").ToListAsync(ct);
             await stream.CopyToAsync(buffer, ct);
             return (buffer.ToArray(), source.ContentType);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
+            // Unreadable, access-denied or invalid-key sources fail the item at once instead of waiting for lease expiry.
             log.LogError(ex, "Stored source for AI job item {ItemId} could not be read", item.Id);
             return null;
         }
