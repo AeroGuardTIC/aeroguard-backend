@@ -30,6 +30,8 @@ public static class AeroGuardClaims
     public const string Subject = "sub";
     public const string Session = "sid";
     public const string Role = "role";
+    /// <summary>Present ("true") only on a session opened with a temporary password.</summary>
+    public const string PasswordChangeRequired = "pcr";
 }
 
 /// <summary>Short-lived access tokens with minimal claims (sub, sid, role, jti); held in client memory only.</summary>
@@ -37,22 +39,25 @@ public class JwtTokenIssuer(IOptions<JwtOptions> jwt, IOptions<AuthOptions> auth
 {
     private readonly JsonWebTokenHandler _handler = new();
 
-    public (string Token, DateTime ExpiresAtUtc) CreateAccessToken(Guid userId, Guid sessionId, string roleKey)
+    public (string Token, DateTime ExpiresAtUtc) CreateAccessToken(Guid userId, Guid sessionId, string roleKey, bool passwordChangeRequired)
     {
         var now = clock.GetUtcNow().UtcDateTime;
         var expires = now.AddMinutes(auth.Value.AccessTokenMinutes);
         var options = jwt.Value;
+        var claims = new List<Claim>
+        {
+            new(AeroGuardClaims.Subject, userId.ToString()),
+            new(AeroGuardClaims.Session, sessionId.ToString()),
+            new(AeroGuardClaims.Role, roleKey),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+        };
+        if (passwordChangeRequired)
+            claims.Add(new Claim(AeroGuardClaims.PasswordChangeRequired, "true"));
         var token = _handler.CreateToken(new SecurityTokenDescriptor
         {
             Issuer = options.Issuer,
             Audience = options.Audience,
-            Subject = new ClaimsIdentity(
-            [
-                new Claim(AeroGuardClaims.Subject, userId.ToString()),
-                new Claim(AeroGuardClaims.Session, sessionId.ToString()),
-                new Claim(AeroGuardClaims.Role, roleKey),
-                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
-            ]),
+            Subject = new ClaimsIdentity(claims),
             NotBefore = now,
             IssuedAt = now,
             Expires = expires,

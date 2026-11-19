@@ -196,5 +196,5 @@ public class Session
     }
 
     public record LoginBody(string AccessToken, DateTime AccessTokenExpiresAtUtc, string TokenType, ProfileBody User);
-    public record ProfileBody(string PublicUid, string RoleKey, string DisplayName, string AccountStatus);
+    public record ProfileBody(string PublicUid, string RoleKey, string DisplayName, string AccountStatus, bool MustChangePassword, string? Email);
 }

@@ -61,7 +61,11 @@ public class AuthHashingCostTests(CountingHasherFactory factory) : IClassFixture
         Assert.Equal(1, await CostAsync(() => Login("AG-999999999", "definitely-not-the-password"), HttpStatusCode.Unauthorized));
         Assert.Equal(1, await CostAsync(() => Login(user.PublicUid, "definitely-not-the-password"), HttpStatusCode.Unauthorized));
         Assert.Equal(1, await CostAsync(() => Login(locked.PublicUid, locked.Password), HttpStatusCode.Unauthorized));
-        Assert.Equal(1, await CostAsync(() => Login(pending.PublicUid, pending.Password), HttpStatusCode.Unauthorized));
+        Assert.Equal(1, await CostAsync(() => Login(pending.PublicUid, pending.Password), HttpStatusCode.Unauthorized)); // no expiry: treated as expired
+
+        // A temporary password that is still valid opens the restricted session, at the same cost.
+        var pendingValid = await PendingUserAsync(DateTime.UtcNow.AddDays(1));
+        Assert.Equal(1, await CostAsync(() => Login(pendingValid.PublicUid, pendingValid.Password), HttpStatusCode.OK));
     }
 
     [Fact]

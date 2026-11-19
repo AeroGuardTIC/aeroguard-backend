@@ -33,17 +33,52 @@ public class AccountAndIdentityTests(AeroGuardApiFactory factory) : IClassFixtur
         Assert.True(PublicUid.IsValid(sphi.PublicUid));
         Assert.Equal(RoleKeys.Sphi, sphi.RoleKey);
 
-        // Onboarding pending: normal login is the uniform 401 until first-login completes.
-        var (pending, _) = await Session.LoginAsync(client, sphi.PublicUid, sphi.TemporaryPassword);
-        Assert.Equal(HttpStatusCode.Unauthorized, pending.StatusCode);
+        // A temporary password opens a restricted session: everything except change-password is refused.
+        var pending = await client.PostAsJsonAsync("/api/v1/auth/login", new { identifier = sphi.PublicUid, password = sphi.TemporaryPassword });
+        Assert.Equal(HttpStatusCode.OK, pending.StatusCode);
+        var pendingBody = (await pending.Content.ReadFromJsonAsync<Session.LoginBody>())!;
+        Assert.True(pendingBody.User.MustChangePassword);
+        Session? pendingSession = new() { AccessToken = pendingBody.AccessToken, Cookies = Session.ReadCookies(pending) };
+
+        // Refresh (anonymous route) keeps working and re-issues the restricted token, so a reload keeps the popup.
+        var refreshed = await client.SendAsync(pendingSession!.Request(HttpMethod.Post, "/api/v1/auth/refresh", bearer: false, cookies: true, csrf: true));
+        Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
+        var refreshedBody = (await refreshed.Content.ReadFromJsonAsync<Session.LoginBody>())!;
+        Assert.True(refreshedBody.User.MustChangePassword);
+        var afterRefresh = new Session { AccessToken = refreshedBody.AccessToken, Cookies = Session.ReadCookies(refreshed) };
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(afterRefresh.Request(HttpMethod.Get, "/api/v1/missions"))).StatusCode);
+        pendingSession = afterRefresh;
+        foreach (var url in new[] { "/api/v1/missions", "/api/v1/dashboard", "/api/v1/auth/me", $"/api/v1/accounts/{sphi.PublicUid}" })
+        {
+            var blocked = await client.SendAsync(pendingSession!.Request(HttpMethod.Get, url));
+            Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
+            Assert.Contains("PASSWORD_CHANGE_REQUIRED", await blocked.Content.ReadAsStringAsync());
+        }
+
+        Assert.Equal(email, pendingBody.User.Email); // prefills the popup's Gmail field
 
         const string sphiPassword = "sphi-long-passphrase-for-tests-01";
-        var first = await client.PostAsJsonAsync("/api/v1/auth/first-login",
-            new { identifier = sphi.PublicUid, temporaryPassword = sphi.TemporaryPassword, newPassword = sphiPassword });
-        Assert.Equal(HttpStatusCode.NoContent, first.StatusCode);
+        var sphiGmail = $"sphi.{Guid.NewGuid():N}@gmail.com";
+        Task<HttpResponseMessage> Change(string current, string next, string? gmail) => client.SendAsync(
+            pendingSession!.Request(HttpMethod.Post, "/api/v1/auth/change-password", new { currentPassword = current, newPassword = next, email = gmail }));
+        Assert.Equal(HttpStatusCode.BadRequest, (await Change(sphi.TemporaryPassword, sphiPassword, null)).StatusCode);   // Gmail required
+        Assert.Equal(HttpStatusCode.BadRequest, (await Change(sphi.TemporaryPassword, sphiPassword, email)).StatusCode);  // not a Gmail address
+        Assert.Equal(HttpStatusCode.BadRequest, (await Change(sphi.TemporaryPassword, "aaaaaaaaaaaaaab", sphiGmail)).StatusCode); // D56: repetitive
+        Assert.Equal(HttpStatusCode.BadRequest, (await Change("not-the-temporary-password", sphiPassword, sphiGmail)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Change(sphi.TemporaryPassword, sphi.TemporaryPassword, sphiGmail)).StatusCode); // must differ
+        Assert.Equal(HttpStatusCode.OK, (await Change(sphi.TemporaryPassword, sphiPassword, sphiGmail)).StatusCode);
 
+        // The restricted token died with the old security stamp, and the temporary password no longer signs in.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(pendingSession!.Request(HttpMethod.Get, "/api/v1/auth/me"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Session.LoginAsync(client, sphi.PublicUid, sphi.TemporaryPassword)).Response.StatusCode);
+
+        // The Gmail is saved but unverified, so it is not yet a sign-in identifier; the UserID is.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Session.LoginAsync(client, sphiGmail, sphiPassword)).Response.StatusCode);
         var (_, sphiSession) = await Session.LoginAsync(client, sphi.PublicUid, sphiPassword);
         Assert.NotNull(sphiSession);
+        var me = await (await client.SendAsync(sphiSession!.Request(HttpMethod.Get, "/api/v1/auth/me"))).Content.ReadFromJsonAsync<Session.ProfileBody>();
+        Assert.Equal(sphiGmail, me!.Email);
+        Assert.False(me.MustChangePassword);
 
         var phiResponse = await client.SendAsync(sphiSession!.Request(HttpMethod.Post, "/api/v1/accounts/phi", new { fullName = "Synthetic PHI" }));
         Assert.Equal(HttpStatusCode.Created, phiResponse.StatusCode);
@@ -56,6 +91,17 @@ public class AccountAndIdentityTests(AeroGuardApiFactory factory) : IClassFixtur
         var denied = await client.SendAsync(sphiSession.Request(HttpMethod.Post, "/api/v1/accounts/sphi",
             new { fullName = "X", email = $"x.{Guid.NewGuid():N}@aeroguard.test", organizationUnitCode = AeroGuardApiFactory.Unit }));
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+
+        // Sign out also works from a restricted session (logout is anonymous), and ends it.
+        var (_, phiPending) = await Session.LoginAsync(client, phi.PublicUid, phi.TemporaryPassword);
+        Assert.NotNull(phiPending);
+        var taken = await client.SendAsync(phiPending!.Request(HttpMethod.Post, "/api/v1/auth/change-password",
+            new { currentPassword = phi.TemporaryPassword, newPassword = "phi-long-passphrase-for-tests-01", email = sphiGmail.ToUpperInvariant() }));
+        Assert.Equal(HttpStatusCode.Conflict, taken.StatusCode); // another account's Gmail, any case; nothing changed
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(phiPending.Request(HttpMethod.Get, "/api/v1/missions"))).StatusCode);
+        var logout = await client.SendAsync(phiPending!.Request(HttpMethod.Post, "/api/v1/auth/logout", bearer: false, cookies: true, csrf: true));
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(phiPending.Request(HttpMethod.Get, "/api/v1/auth/me"))).StatusCode);
     }
 
     [Fact]

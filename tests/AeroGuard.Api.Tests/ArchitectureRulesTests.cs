@@ -50,6 +50,18 @@ public class ArchitectureRulesTests
         Assert.Contains("AeroGuard.Business", ReadProjectReferences("AeroGuard.Api"));
     }
 
+    [Fact]
+    public void Controllers_reach_persistence_only_through_business_interfaces()
+    {
+        // Controllers stay thin: no DbContext, EF or DataAccess type, so every rule lives behind a Business contract.
+        var controllers = Directory.GetFiles(Path.Combine(SrcRoot, "AeroGuard.Api", "Controllers"), "*.cs");
+        Assert.NotEmpty(controllers); // a moved folder must fail, not pass on an empty set
+        var offenders = controllers
+            .Where(f => File.ReadLines(f).Any(l => l.Contains("AeroGuard.DataAccess") || l.Contains("Microsoft.EntityFrameworkCore")))
+            .Select(Path.GetFileName).ToArray();
+        Assert.True(offenders.Length == 0, $"Controllers must not use DataAccess or EF directly: {string.Join(", ", offenders)}");
+    }
+
     [Theory]
     [InlineData("AeroGuard.Business")]
     [InlineData("AeroGuard.Models")]

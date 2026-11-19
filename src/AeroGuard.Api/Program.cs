@@ -143,6 +143,7 @@ if (allowedOrigins.Length > 0)
 
 app.UseRateLimiter();
 app.UseAuthentication();
+app.UsePasswordChangeGate(); // temporary-password sessions can only replace the password
 app.UseAuthorization();
 
 app.MapHealthChecks("/health").AllowAnonymous();
