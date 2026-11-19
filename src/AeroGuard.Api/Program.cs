@@ -36,6 +36,10 @@ builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptio
 var jwt = builder.Configuration.GetSection(JwtOptions.Section).Get<JwtOptions>() ?? new JwtOptions();
 var signingKey = jwt.GetKey(); // throws at startup when the key is missing or too short
 builder.Services.AddSingleton<ITokenIssuer, JwtTokenIssuer>();
+// Media playback tokens. shortcut: default Data Protection key ring (per machine/user profile); persist keys to a shared
+// location before running more than one API instance, or tokens issued by one instance fail on another.
+builder.Services.AddDataProtection();
+builder.Services.AddSingleton<PlaybackTokens>();
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -111,9 +115,10 @@ if (allowedOrigins.Length > 0)
 
 var app = builder.Build();
 
-// AI mode fails closed against the final configuration: MOCK only in Development, no REAL adapter yet (S08 §08.7).
+// AI mode fails closed against the final configuration: MOCK only in Development; FastApi needs URL + key (S08 §08.7).
 AeroGuard.Business.Analysis.AiInferenceOptions.ValidateMode(
-    app.Configuration[$"{AeroGuard.Business.Analysis.AiInferenceOptions.Section}:Mode"], app.Environment.IsDevelopment());
+    app.Configuration[$"{AeroGuard.Business.Analysis.AiInferenceOptions.Section}:Mode"], app.Environment.IsDevelopment(),
+    app.Configuration.GetSection($"{AeroGuard.Business.Analysis.AiInferenceOptions.Section}:FastApi").Get<AeroGuard.Business.Analysis.FastApiInferenceOptions>());
 
 // `dotnet run -- --seed`: idempotent reference data + bootstrap super admin from configuration, then exit.
 if (args.Contains("--seed"))

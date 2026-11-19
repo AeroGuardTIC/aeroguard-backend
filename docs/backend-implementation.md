@@ -116,7 +116,7 @@ Optional: `FrameExtraction:FfmpegPath`, the absolute path of an *approved* ffmpe
 
 ## BE-4: AI analysis jobs and detections
 
-Optional setting `AiInference:Mode`: `Disabled` (default) or `Mock`. **Mock** is accepted only in Development; any other mode (including `Real`) fails startup because no REAL adapter exists yet.
+Optional setting `AiInference:Mode`: `Disabled` (default), `Mock` or `FastApi`. **Mock** is accepted only in Development. **FastApi** is the REAL adapter for Kayal's service. It needs `AiInference:FastApi:BaseUrl` (absolute http/https) and `AiInference:FastApi:ApiKey` (user-secrets or environment), or startup fails. Any other value fails startup.
 
 | Method | Route | Notes |
 |---|---|---|
@@ -133,7 +133,7 @@ Routes are **proposed**; the S11 contract is not frozen. Roles are SPH and PHI w
   - Enqueue needs an Active mission and a Planned, Uploaded or Analyzed flight.
   - The selection is frozen at enqueue: item IDs plus SHA-256, immutable by trigger.
   - Eligible sources are this flight's still images and the frames of its Completed extractions. Anything else (another flight, a video original, a missing ID) gives the same 400.
-  - Selections are capped at 500 items (`AiInference:MaxSelection`).
+  - Selections are capped at 600 items (`AiInference:MaxSelection`). That is a 20-minute video at the 2-second frame interval.
 - **Busy policy:** a request that includes an item already queued or processing in another job is refused with 409. Creation and retry are serialized per flight with an UPDLOCK, and the idempotency receipt is checked before the busy check.
 - **Queue:**
   - Durable SQL queue on `AnalysisAttempts`, claimed with UPDLOCK/READPAST.
@@ -153,6 +153,31 @@ Routes are **proposed**; the S11 contract is not frozen. Roles are SPH and PHI w
 - **States** (`Queued/Processing/Completed/Failed/Blocked`; job `Queued/Processing/Partial/Failed/Complete`) are internal and provisional. **No D33 result** (DETECTED / LOW_CONFIDENCE / NO_DETECTION) is computed, and AI completion does not change the D13 flight state.
 - **MOCK:** deterministic boxes derived from the image hash, class `MOCK_CLASS_0`, no model name or version, provenance `MOCK`. It is not AI inference and proves only the plumbing.
 - **Audit events:** `AI_JOB_CREATED`, `AI_JOB_RETRY_REQUESTED`, `AI_ATTEMPT_COMPLETED`, `AI_ATTEMPT_FAILED`, `AI_ATTEMPT_BLOCKED` and `AI_SOURCE_INTEGRITY_INCIDENT`. The processing actor is the requester.
+
+## Video analysis (2026-11-19, local branch `feature/video-analysis`)
+
+Abi approved the video focus; Thikal relayed this on 2026-11-19 and the exact text is not recorded here. Plan: `../../docs/proposals/video-analysis-plan-2026-11-19.md`.
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/api/v1/media/{id}/ai-jobs` | Runs that covered this image or any frame of this video, newest first. Invisible media gives 404 |
+| POST | `/api/v1/media/{id}/playback-url` | `{url, expiresAtUtc}`: a same-origin stream URL valid for 60 minutes |
+| GET | `/api/v1/media/{id}/stream?token=` | Anonymous; the token authorizes. Supports Range requests (206) and sends `no-store`. Any bad, expired or foreign token, or an ended session, gives 404 |
+
+- **Analyze a video:** the UI posts `SELECTED` with all of that video's `frameIds` to the existing `POST /flights/{code}/ai-jobs`. No new job mode was added.
+- **Frame interval:** `Media:FrameIntervalSeconds` default is now 2 s (was 5 s).
+- **Playback token:** an ASP.NET Data Protection time-limited payload of media ID, user ID and session ID.
+  - The stream re-checks that the session is active (logout ends playback at once) and that the user can see the media.
+  - shortcut: the default key ring lives in the user profile. Persist keys to shared storage before running more than one API instance.
+- **FastApi adapter** (`DataAccess/Integrations/FastApiInferenceAdapter.cs`): follows the PROPOSED contract in `../../docs/proposals/fastapi-inference-request-for-kayal-2026-11-19.md`.
+  - Request: multipart `image` + `requestId` to `InferPath` (default `/v1/infer`), with the key in `ApiKeyHeader` (default `X-Api-Key`).
+  - 429/502/503/504 and network errors are transient and redelivered. Other non-2xx responses, malformed JSON, a missing `detections` array or a foreign `requestId` fail the attempt.
+  - Box validation stays in the worker.
+  - When Kayal confirms or changes the contract, only the wire records and mapping in that file change.
+- **Still blocked:**
+  - Frame extraction needs an approved ffmpeg binary (`FrameExtraction:FfmpegPath`); without it, videos stay `Blocked`.
+  - Findings grouping lives in the frontend. Human review of findings needs the Section 09 endpoints.
+- **Tests:** `VideoAnalysisTests` (runs per video, playback token bound to media and session, Range) and `FastApiInferenceAdapterTests` (mapping, transient vs failed, no detail leak).
 
 ## Known gaps / items for review
 

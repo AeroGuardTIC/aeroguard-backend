@@ -74,12 +74,20 @@ public static class DependencyInjection
         services.AddScoped<IMediaService, MediaService>();
         services.AddScoped<FrameExtractionProcessor>();
 
-        // BE-4 AI analysis. The mode was validated at startup (MOCK only in Development; no REAL adapter yet).
+        // BE-4 AI analysis. The mode was validated at startup (MOCK only in Development; FastApi = REAL).
         services.Configure<AiInferenceOptions>(config.GetSection(AiInferenceOptions.Section));
         services.TryAddSingleton<IAiInferenceAdapter>(sp =>
-            string.Equals(sp.GetRequiredService<IOptions<AiInferenceOptions>>().Value.Mode?.Trim(), AiInferenceOptions.ModeMock, StringComparison.OrdinalIgnoreCase)
-                ? new MockInferenceAdapter()
-                : new UnavailableInferenceAdapter());
+        {
+            var ai = sp.GetRequiredService<IOptions<AiInferenceOptions>>().Value;
+            var mode = ai.Mode?.Trim();
+            if (string.Equals(mode, AiInferenceOptions.ModeMock, StringComparison.OrdinalIgnoreCase))
+                return new MockInferenceAdapter();
+            if (string.Equals(mode, AiInferenceOptions.ModeFastApi, StringComparison.OrdinalIgnoreCase))
+                // The worker applies AiInference:TimeoutSeconds per call; the client itself never times out first.
+                return new FastApiInferenceAdapter(
+                    new HttpClient { BaseAddress = new Uri(ai.FastApi.BaseUrl), Timeout = Timeout.InfiniteTimeSpan }, ai.FastApi);
+            return new UnavailableInferenceAdapter();
+        });
         services.AddScoped<IAnalysisService, AnalysisService>();
         services.AddScoped<AnalysisProcessor>();
         services.AddScoped<AeroGuard.Business.Dashboard.IDashboardService, DashboardService>();

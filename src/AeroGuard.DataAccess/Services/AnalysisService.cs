@@ -200,6 +200,24 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
         return ServiceResult<IReadOnlyList<AnalysisJobDto>>.Ok(jobs);
     }
 
+    public async Task<ServiceResult<IReadOnlyList<AnalysisJobDto>>> ListForMediaAsync(Guid actorId, Guid mediaId, CancellationToken ct = default)
+    {
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (actor is null)
+            return Fail<IReadOnlyList<AnalysisJobDto>>(ServiceError.Forbidden);
+        var visible = await (from a in db.MediaAssets
+                             join f in OperationalScope.VisibleFlights(db, actor) on a.FlightId equals f.Id
+                             where a.Id == mediaId
+                             select a.Id).AnyAsync(ct);
+        if (!visible)
+            return Fail<IReadOnlyList<AnalysisJobDto>>(ServiceError.NotFound);
+        // Jobs that analysed this image, or any frame of this video (a flight-wide ALL job counts too).
+        var frameIds = db.VideoFrames.Where(fr => fr.MediaAssetId == mediaId).Select(fr => fr.Id);
+        var jobs = db.AiJobs.Where(j => db.AiJobItems.Any(i => i.JobId == j.Id
+            && (i.MediaAssetId == mediaId || (i.VideoFrameId != null && frameIds.Contains(i.VideoFrameId.Value)))));
+        return ServiceResult<IReadOnlyList<AnalysisJobDto>>.Ok(await ProjectJobsAsync(jobs, false, ct));
+    }
+
     public async Task<ServiceResult<AnalysisJobDto>> GetJobAsync(Guid actorId, Guid jobId, CancellationToken ct = default)
     {
         var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);

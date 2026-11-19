@@ -35,5 +35,6 @@ public class MediaOptions
     /// <summary>D27 single-image limit. 25 MB taken as 25,000,000 bytes (decimal vs binary is OPS-G04 CLARIFY).</summary>
     public long MaxImageBytes { get; set; } = 25_000_000;
     public long MaxVideoBytes { get; set; } = 2_000_000_000;
-    public int FrameIntervalSeconds { get; set; } = 5;
+    /// <summary>One frame every 2 s of video (Thikal, 2026-11-19; was 5 s).</summary>
+    public int FrameIntervalSeconds { get; set; } = 2;
 }
