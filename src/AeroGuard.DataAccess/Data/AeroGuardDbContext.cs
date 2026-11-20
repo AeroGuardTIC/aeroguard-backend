@@ -29,6 +29,9 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
     public DbSet<AiJobItem> AiJobItems => Set<AiJobItem>();
     public DbSet<AnalysisAttempt> AnalysisAttempts => Set<AnalysisAttempt>();
     public DbSet<Detection> Detections => Set<Detection>();
+    public DbSet<DetectionReview> DetectionReviews => Set<DetectionReview>();
+    public DbSet<ReviewDispute> ReviewDisputes => Set<ReviewDispute>();
+    public DbSet<ReviewDisputeEvent> ReviewDisputeEvents => Set<ReviewDisputeEvent>();
 
     public const string MissionCodeSequence = "MissionCodeSequence";
 
@@ -245,6 +248,47 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             // Retry-safe: one box per local index per attempt.
             e.HasIndex(x => new { x.AttemptId, x.LocalIndex }).IsUnique();
             e.HasOne<AnalysisAttempt>().WithMany().HasForeignKey(x => x.AttemptId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // S09 human review: per-reviewer version chains, append-only (D36/D37).
+        builder.Entity<DetectionReview>(e =>
+        {
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_DetectionReviews_AppendOnly");
+                t.HasCheckConstraint("CK_DetectionReviews_VersionNo", "[VersionNo] >= 1");
+            });
+            e.Property(x => x.Verdict).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Comment).HasMaxLength(500);
+            // One version number per (detection, reviewer): concurrent saves of the same version collide here.
+            e.HasIndex(x => new { x.DetectionId, x.ReviewerUserId, x.VersionNo }).IsUnique();
+            e.HasOne<Detection>().WithMany().HasForeignKey(x => x.DetectionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ReviewerUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<ReviewDispute>(e =>
+        {
+            e.ToTable(t => { t.HasTrigger("TR_ReviewDisputes_NoDelete"); t.HasTrigger("TR_ReviewDisputes_Guard"); });
+            e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.EffectiveVerdict).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasIndex(x => x.DetectionId).IsUnique();
+            e.HasIndex(x => new { x.OrganizationUnitId, x.State });
+            e.HasOne<Detection>().WithMany().HasForeignKey(x => x.DetectionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Flight>().WithMany().HasForeignKey(x => x.FlightId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OrganizationUnit>().WithMany().HasForeignKey(x => x.OrganizationUnitId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<ReviewDisputeEvent>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_ReviewDisputeEvents_AppendOnly"));
+            e.Property(x => x.Action).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.EffectiveVerdict).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Reason).HasMaxLength(500);
+            e.HasIndex(x => x.DisputeId);
+            e.HasOne<ReviewDispute>().WithMany().HasForeignKey(x => x.DisputeId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ActorUserId).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

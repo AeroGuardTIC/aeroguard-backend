@@ -179,6 +179,36 @@ Abi approved the video focus; Thikal relayed this on 2026-11-19 and the exact te
   - Findings grouping lives in the frontend. Human review of findings needs the Section 09 endpoints.
 - **Tests:** `VideoAnalysisTests` (runs per video, playback token bound to media and session, Range) and `FastApiInferenceAdapterTests` (mapping, transient vs failed, no detail leak).
 
+## Human review V1 (S09, 2026-11-19, migration `HumanReview`)
+
+Abi approved Section 09, relayed by Thikal on 2026-11-19; the exact text is not recorded. Thikal chose the scope: detection verdicts + disputes. Image-level verdicts, missed-object reports and PDF readiness are **not built**.
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/api/v1/ai-jobs/{id}/reviews` | Per detection of the job: every version of every reviewer (`isCurrent`, `isMine`), `myCurrentVersion`, dispute summary |
+| POST | `/api/v1/detections/{id}/reviews` | `{verdict, comment?, expectedVersion}`. Appends the caller's next version. A stale `expectedVersion` gives 409 `VERSION_CONFLICT` |
+| GET | `/api/v1/review-disputes?state=Open\|Resolved` | Disputes in scope (SPHI: unit; PHI: own missions), newest first, at most 200 |
+| GET | `/api/v1/review-disputes/{id}` | Detail: detection, box, frame timestamp, current verdict per reviewer, append-only history, `callerReviewed` |
+| POST | `/api/v1/review-disputes/{id}/resolution` | SPHI only: `{effectiveVerdict, reason (3–500), expectedVersion}` (rowversion). UNSURE is refused |
+
+- **Verdicts** (S09 §09.4 candidates, chosen by Thikal): `CORRECT`, `FALSE_POSITIVE`, `WRONG_CLASS` (a comment naming the class is required, since no class map exists), `UNSURE`. Each is a human judgement of the AI box, never a confirmed breeding site. Detections and AI output are never edited.
+- **Version chains (D36/D37):**
+  - Each new version is unique on `(DetectionId, ReviewerUserId, VersionNo)`. Another reviewer's chain is never touched.
+  - Writes take an UPDLOCK on the detection row, so the conflict check sees every committed verdict.
+  - `DetectionReviews` and `ReviewDisputeEvents` are append-only by trigger. `ReviewDisputes` cannot be deleted, and its target and custody are immutable.
+- **Conflict predicate (Thikal):** `CORRECT` against `FALSE_POSITIVE` or `WRONG_CLASS`, over each reviewer's latest verdict. UNSURE never opens a dispute.
+- **Defaults for the S09 CLARIFY items (all reversible):**
+  - FALSE_POSITIVE vs WRONG_CLASS is no conflict.
+  - A new verdict that still conflicts after a resolution **reopens** the dispute.
+  - A later agreement does not close an open dispute.
+  - An SPHI who reviewed the detection cannot resolve it (403, conflict of interest); the UI reads `callerReviewed`.
+  - Writes require an Active mission (D60).
+  - Detections of earlier runs stay reviewable; nothing is compared across runs.
+- **Audit:** `DETECTION_REVIEWED`, `REVIEW_DISPUTE_OPENED`, `REVIEW_DISPUTE_REOPENED`, `REVIEW_DISPUTE_RESOLVED`.
+- **Flight state:** a review does **not** move the flight to `Reviewed` (OPS-G19 still undecided).
+- **Migration:** additive only (3 tables, 8 indexes, 4 triggers); the script is `docs/migrations/20261119_HumanReview.sql`. It was applied to `AeroGuard_Manual` with Thikal's approval on 2026-11-19 and is applied automatically to `AeroGuard_Test` by ISO-1. The dev catalog `AeroGuard` was **not** migrated.
+- **Tests:** `ReviewTests` (chains, 409, dispute open/COI/resolve/reopen/no auto-close, UNSURE, scope, validation, append-only trigger) and `ReviewRuleTests`.
+
 ## Known gaps / items for review
 
 - BE-4:

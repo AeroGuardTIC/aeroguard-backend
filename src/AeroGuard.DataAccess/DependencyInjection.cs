@@ -90,6 +90,7 @@ public static class DependencyInjection
         });
         services.AddScoped<IAnalysisService, AnalysisService>();
         services.AddScoped<AnalysisProcessor>();
+        services.AddScoped<AeroGuard.Business.Review.IReviewService, ReviewService>();
         services.AddScoped<AeroGuard.Business.Dashboard.IDashboardService, DashboardService>();
         services.AddScoped<DatabaseSeeder>();
         return services;

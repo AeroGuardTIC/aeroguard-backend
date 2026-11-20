@@ -1,0 +1,301 @@
+using AeroGuard.Business.Common;
+using AeroGuard.Business.Review;
+using AeroGuard.DataAccess.Data;
+using AeroGuard.Models.Entities;
+using AeroGuard.Models.Enums;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
+namespace AeroGuard.DataAccess.Services;
+
+/// <summary>
+/// S09 human review of AI detections (V1 scope chosen by Thikal 2026-11-19: detection verdicts + disputes).
+/// Same scope as missions: invisible → 404, SUPER_ADMIN/unit-less → 403. Reviews are written only while the
+/// mission is Active (D60). AI output is never edited; human evidence is appended beside it.
+/// </summary>
+public class ReviewService(AeroGuardDbContext db, TimeProvider clock) : IReviewService
+{
+    public async Task<ServiceResult<IReadOnlyList<DetectionReviewsDto>>> ListForJobAsync(Guid actorId, Guid jobId, CancellationToken ct = default)
+    {
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (actor is null)
+            return ServiceResult<IReadOnlyList<DetectionReviewsDto>>.Fail(ServiceError.Forbidden);
+        var visible = await (from j in db.AiJobs join f in OperationalScope.VisibleFlights(db, actor) on j.FlightId equals f.Id
+                             where j.Id == jobId select j.Id).AnyAsync(ct);
+        if (!visible)
+            return ServiceResult<IReadOnlyList<DetectionReviewsDto>>.Fail(ServiceError.NotFound);
+        var detectionIds = await (from d in db.Detections join a in db.AnalysisAttempts on d.AttemptId equals a.Id
+                                  where a.JobId == jobId select d.Id).ToListAsync(ct);
+        return ServiceResult<IReadOnlyList<DetectionReviewsDto>>.Ok(await SummariesAsync(actor.Id, detectionIds, ct));
+    }
+
+    public async Task<ServiceResult<DetectionReviewsDto>> SubmitAsync(Guid actorId, long detectionId, SubmitDetectionReviewRequest request, CancellationToken ct = default)
+    {
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (actor is null)
+            return ServiceResult<DetectionReviewsDto>.Fail(ServiceError.Forbidden);
+        var target = await FindDetectionAsync(actor, detectionId, ct);
+        if (target is null)
+            return ServiceResult<DetectionReviewsDto>.Fail(ServiceError.NotFound);
+        var verdict = ReviewRules.Parse(request.Verdict);
+        var error = ReviewRules.Validate(verdict, request.Comment, request.ExpectedVersion);
+        if (error is not null)
+            return ServiceResult<DetectionReviewsDto>.Fail(ServiceError.Validation, error);
+        if (target.Mission.State != MissionState.Active)
+            return ServiceResult<DetectionReviewsDto>.Fail(ServiceError.InvalidState, "Reviews can be recorded only while the mission is Active.");
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Serializes reviewers of one detection, so the conflict check sees every committed verdict.
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT Id FROM dbo.Detections WITH (UPDLOCK, HOLDLOCK) WHERE Id = {detectionId}", ct);
+
+        var current = await db.DetectionReviews.Where(r => r.DetectionId == detectionId && r.ReviewerUserId == actor.Id)
+            .MaxAsync(r => (int?)r.VersionNo, ct) ?? 0;
+        if (current != request.ExpectedVersion)
+            return ServiceResult<DetectionReviewsDto>.Stale(current.ToString());
+
+        db.DetectionReviews.Add(new DetectionReview
+        {
+            DetectionId = detectionId, ReviewerUserId = actor.Id, VersionNo = current + 1, Verdict = verdict!.Value,
+            Comment = string.IsNullOrWhiteSpace(request.Comment) ? null : request.Comment.Trim(), CreatedAtUtc = now,
+        });
+        Audit(target.Mission, target.FlightId, "DETECTION_REVIEWED", actor.Id, $"{detectionId} v{current + 1} {ReviewRules.Wire(verdict.Value)}", now);
+
+        // Latest verdict of every OTHER reviewer plus the caller's new one; one save keeps it all atomic.
+        var others = (await LatestVerdictsAsync([detectionId], ct)).Where(l => l.ReviewerUserId != actor.Id).Select(l => l.Verdict);
+        if (ReviewRules.Conflicts(others.Append(verdict.Value)))
+        {
+            var dispute = await db.ReviewDisputes.SingleOrDefaultAsync(d => d.DetectionId == detectionId, ct);
+            if (dispute is null)
+            {
+                dispute = new ReviewDispute
+                {
+                    Id = Guid.NewGuid(), DetectionId = detectionId, OrganizationUnitId = target.Mission.OrganizationUnitId,
+                    MissionId = target.Mission.Id, FlightId = target.FlightId, State = ReviewDisputeState.Open, OpenedAtUtc = now, UpdatedAtUtc = now,
+                };
+                db.ReviewDisputes.Add(dispute);
+                AddEvent(dispute.Id, ReviewDisputeAction.Opened, null, null, actor.Id, now);
+                Audit(target.Mission, target.FlightId, "REVIEW_DISPUTE_OPENED", actor.Id, $"{dispute.Id} detection={detectionId}", now);
+            }
+            else if (dispute.State == ReviewDisputeState.Resolved)
+            {
+                // A new conflicting verdict after a resolution reopens the case for an SPHI (S09 §09.7: CLARIFY).
+                dispute.State = ReviewDisputeState.Open;
+                dispute.EffectiveVerdict = null;
+                dispute.UpdatedAtUtc = now;
+                AddEvent(dispute.Id, ReviewDisputeAction.Reopened, null, null, actor.Id, now);
+                Audit(target.Mission, target.FlightId, "REVIEW_DISPUTE_REOPENED", actor.Id, $"{dispute.Id} detection={detectionId}", now);
+            }
+            // An agreement does not close an open dispute; only an SPHI resolution does (S09 §09.7).
+        }
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
+        {
+            return ServiceResult<DetectionReviewsDto>.Stale((current + 1).ToString());
+        }
+        return ServiceResult<DetectionReviewsDto>.Ok((await SummariesAsync(actor.Id, [detectionId], ct)).Single());
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<DisputeDto>>> ListDisputesAsync(Guid actorId, string? state, CancellationToken ct = default)
+    {
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (actor is null)
+            return ServiceResult<IReadOnlyList<DisputeDto>>.Fail(ServiceError.Forbidden);
+        ReviewDisputeState? filter = null;
+        if (!string.IsNullOrWhiteSpace(state))
+        {
+            if (!Enum.TryParse<ReviewDisputeState>(state, true, out var parsed) || !Enum.IsDefined(parsed) || !state.All(char.IsAsciiLetter))
+                return ServiceResult<IReadOnlyList<DisputeDto>>.Fail(ServiceError.Validation, "state must be Open or Resolved.");
+            filter = parsed;
+        }
+        var ids = await (from d in db.ReviewDisputes join f in OperationalScope.VisibleFlights(db, actor) on d.FlightId equals f.Id
+                         where filter == null || d.State == filter
+                         orderby d.UpdatedAtUtc descending
+                         select d.Id).Take(200).ToListAsync(ct); // shortcut: first 200, newest first; add paging when queues grow
+        return ServiceResult<IReadOnlyList<DisputeDto>>.Ok(await DisputesAsync(actor.Id, ids, ct));
+    }
+
+    public async Task<ServiceResult<DisputeDto>> GetDisputeAsync(Guid actorId, Guid disputeId, CancellationToken ct = default)
+    {
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (actor is null)
+            return ServiceResult<DisputeDto>.Fail(ServiceError.Forbidden);
+        if (!await VisibleDispute(actor, disputeId).AnyAsync(ct))
+            return ServiceResult<DisputeDto>.Fail(ServiceError.NotFound);
+        return ServiceResult<DisputeDto>.Ok((await DisputesAsync(actor.Id, [disputeId], ct)).Single());
+    }
+
+    public async Task<ServiceResult<DisputeDto>> ResolveAsync(Guid actorId, Guid disputeId, ResolveDisputeRequest request, CancellationToken ct = default)
+    {
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (actor is null)
+            return ServiceResult<DisputeDto>.Fail(ServiceError.Forbidden);
+        var dispute = await VisibleDispute(actor, disputeId).SingleOrDefaultAsync(ct);
+        if (dispute is null)
+            return ServiceResult<DisputeDto>.Fail(ServiceError.NotFound);
+        if (!actor.IsSphi)
+            return ServiceResult<DisputeDto>.Fail(ServiceError.Forbidden, "Only an SPHI can resolve a review dispute.");
+
+        var verdict = ReviewRules.Parse(request.EffectiveVerdict);
+        if (verdict is null or DetectionVerdict.Unsure)
+            return ServiceResult<DisputeDto>.Fail(ServiceError.Validation, "effectiveVerdict must be CORRECT, FALSE_POSITIVE or WRONG_CLASS.");
+        var reason = request.Reason?.Trim();
+        if (reason is null || reason.Length is < 3 or > ReviewRules.MaxComment)
+            return ServiceResult<DisputeDto>.Fail(ServiceError.Validation, $"reason must be 3 to {ReviewRules.MaxComment} characters.");
+        if (!TryParseVersion(request.ExpectedVersion, out var expected))
+            return ServiceResult<DisputeDto>.Fail(ServiceError.Validation, "expectedVersion is required.");
+        var missionState = await db.Missions.Where(m => m.Id == dispute.MissionId).Select(m => m.State).SingleAsync(ct);
+        if (missionState != MissionState.Active)
+            return ServiceResult<DisputeDto>.Fail(ServiceError.InvalidState, "Disputes can be resolved only while the mission is Active.");
+        if (dispute.State != ReviewDisputeState.Open)
+            return ServiceResult<DisputeDto>.Fail(ServiceError.InvalidState, "This dispute is not open.");
+        // COI default (S09 §09.8 CLARIFY): an SPHI who reviewed this detection cannot settle its own disagreement.
+        if (await db.DetectionReviews.AnyAsync(r => r.DetectionId == dispute.DetectionId && r.ReviewerUserId == actor.Id, ct))
+            return ServiceResult<DisputeDto>.Fail(ServiceError.Forbidden,
+                "You reviewed this detection, so another SPHI must resolve this dispute (conflict of interest).");
+        if (!expected.SequenceEqual(dispute.RowVersion))
+            return ServiceResult<DisputeDto>.Stale(Convert.ToBase64String(dispute.RowVersion));
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        db.Entry(dispute).Property(d => d.RowVersion).OriginalValue = expected;
+        dispute.State = ReviewDisputeState.Resolved;
+        dispute.EffectiveVerdict = verdict;
+        dispute.UpdatedAtUtc = now;
+        AddEvent(dispute.Id, ReviewDisputeAction.Resolved, verdict, reason, actor.Id, now);
+        db.OperationalAuditEvents.Add(new OperationalAuditEvent
+        {
+            OrganizationUnitId = dispute.OrganizationUnitId, MissionId = dispute.MissionId, FlightId = dispute.FlightId,
+            Action = "REVIEW_DISPUTE_RESOLVED", ActorUserId = actor.Id, OccurredAtUtc = now,
+            Detail = $"{dispute.Id} effective={ReviewRules.Wire(verdict.Value)}",
+        });
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            var currentVersion = await db.ReviewDisputes.AsNoTracking().Where(d => d.Id == disputeId).Select(d => d.RowVersion).SingleAsync(ct);
+            return ServiceResult<DisputeDto>.Stale(Convert.ToBase64String(currentVersion));
+        }
+        return ServiceResult<DisputeDto>.Ok((await DisputesAsync(actor.Id, [disputeId], ct)).Single());
+    }
+
+    // ---- helpers ----
+
+    private sealed record DetectionTarget(Mission Mission, Guid FlightId);
+    private sealed record LatestVerdict(long DetectionId, Guid ReviewerUserId, DetectionVerdict Verdict);
+
+    private async Task<DetectionTarget?> FindDetectionAsync(OperationalActor actor, long detectionId, CancellationToken ct) =>
+        await (from d in db.Detections
+               join a in db.AnalysisAttempts on d.AttemptId equals a.Id
+               join j in db.AiJobs on a.JobId equals j.Id
+               join f in OperationalScope.VisibleFlights(db, actor) on j.FlightId equals f.Id
+               join m in db.Missions on f.MissionId equals m.Id
+               where d.Id == detectionId
+               select new DetectionTarget(m, f.Id)).AsNoTracking().SingleOrDefaultAsync(ct);
+
+    private IQueryable<ReviewDispute> VisibleDispute(OperationalActor actor, Guid disputeId) =>
+        from d in db.ReviewDisputes join f in OperationalScope.VisibleFlights(db, actor) on d.FlightId equals f.Id
+        where d.Id == disputeId select d;
+
+    private async Task<List<LatestVerdict>> LatestVerdictsAsync(IReadOnlyCollection<long> detectionIds, CancellationToken ct) =>
+        await db.DetectionReviews
+            .Where(r => detectionIds.Contains(r.DetectionId)
+                        && !db.DetectionReviews.Any(n => n.DetectionId == r.DetectionId && n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo))
+            .Select(r => new LatestVerdict(r.DetectionId, r.ReviewerUserId, r.Verdict)).ToListAsync(ct);
+
+    private async Task<Dictionary<Guid, string>> UidsAsync(IEnumerable<Guid> userIds, CancellationToken ct)
+    {
+        var ids = userIds.Distinct().ToList();
+        return await db.Users.Where(u => ids.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.PublicUid, ct);
+    }
+
+    private static List<ReviewVersionDto> Versions(IEnumerable<DetectionReview> reviews, Guid actorId, IReadOnlyDictionary<Guid, string> uids)
+    {
+        var list = reviews.ToList();
+        return list.OrderBy(r => r.CreatedAtUtc).ThenBy(r => r.Id).Select(r => new ReviewVersionDto(
+            uids.GetValueOrDefault(r.ReviewerUserId, "unknown"), r.VersionNo, ReviewRules.Wire(r.Verdict), r.Comment, r.CreatedAtUtc,
+            !list.Any(n => n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo), r.ReviewerUserId == actorId)).ToList();
+    }
+
+    private static DisputeSummaryDto Summary(ReviewDispute d) => new(d.Id, d.State.ToString(),
+        d.EffectiveVerdict is { } v ? ReviewRules.Wire(v) : null, d.OpenedAtUtc, d.UpdatedAtUtc, Convert.ToBase64String(d.RowVersion));
+
+    private async Task<List<DetectionReviewsDto>> SummariesAsync(Guid actorId, List<long> detectionIds, CancellationToken ct)
+    {
+        var reviews = await db.DetectionReviews.AsNoTracking().Where(r => detectionIds.Contains(r.DetectionId)).ToListAsync(ct);
+        var disputes = await db.ReviewDisputes.AsNoTracking().Where(d => detectionIds.Contains(d.DetectionId)).ToDictionaryAsync(d => d.DetectionId, ct);
+        var uids = await UidsAsync(reviews.Select(r => r.ReviewerUserId), ct);
+        return detectionIds.Select(id =>
+        {
+            var mine = reviews.Where(r => r.DetectionId == id).ToList();
+            return new DetectionReviewsDto(id,
+                mine.Where(r => r.ReviewerUserId == actorId).Select(r => r.VersionNo).DefaultIfEmpty(0).Max(),
+                Versions(mine, actorId, uids), disputes.TryGetValue(id, out var d) ? Summary(d) : null);
+        }).ToList();
+    }
+
+    private async Task<List<DisputeDto>> DisputesAsync(Guid actorId, List<Guid> disputeIds, CancellationToken ct)
+    {
+        var rows = await (from d in db.ReviewDisputes
+                          join det in db.Detections on d.DetectionId equals det.Id
+                          join a in db.AnalysisAttempts on det.AttemptId equals a.Id
+                          join i in db.AiJobItems on a.JobItemId equals i.Id
+                          join f in db.Flights on d.FlightId equals f.Id
+                          join m in db.Missions on d.MissionId equals m.Id
+                          where disputeIds.Contains(d.Id)
+                          select new
+                          {
+                              Dispute = d, Det = det, a.JobId, a.ImageWidth, a.ImageHeight, i.MediaAssetId, i.VideoFrameId,
+                              FlightCode = f.Code, MissionCode = m.Code,
+                              Ts = db.VideoFrames.Where(v => v.Id == i.VideoFrameId).Select(v => (long?)v.TimestampMs).FirstOrDefault(),
+                              VideoId = db.VideoFrames.Where(v => v.Id == i.VideoFrameId).Select(v => (Guid?)v.MediaAssetId).FirstOrDefault(),
+                          }).AsNoTracking().ToListAsync(ct);
+        var detIds = rows.Select(r => r.Det.Id).ToList();
+        var reviews = await db.DetectionReviews.AsNoTracking().Where(r => detIds.Contains(r.DetectionId)).ToListAsync(ct);
+        var events = await db.ReviewDisputeEvents.AsNoTracking().Where(e => disputeIds.Contains(e.DisputeId)).OrderBy(e => e.Id).ToListAsync(ct);
+        var uids = await UidsAsync(reviews.Select(r => r.ReviewerUserId).Concat(events.Select(e => e.ActorUserId)), ct);
+
+        var byId = rows.ToDictionary(r => r.Dispute.Id);
+        return disputeIds.Where(byId.ContainsKey).Select(id =>
+        {
+            var r = byId[id];
+            var detReviews = reviews.Where(x => x.DetectionId == r.Det.Id).ToList();
+            return new DisputeDto(
+                r.Dispute.Id, r.Dispute.State.ToString(), r.Dispute.EffectiveVerdict is { } v ? ReviewRules.Wire(v) : null,
+                Convert.ToBase64String(r.Dispute.RowVersion), r.Dispute.OpenedAtUtc, r.Dispute.UpdatedAtUtc,
+                r.Det.Id, r.JobId, r.MissionCode, r.FlightCode, r.Det.ClassName, r.Det.Confidence, AnalysisService.Wire(r.Det.Provenance),
+                r.MediaAssetId, r.VideoFrameId, r.VideoId, r.Ts, r.Det.XMin, r.Det.YMin, r.Det.XMax, r.Det.YMax, r.ImageWidth ?? 0, r.ImageHeight ?? 0,
+                Versions(detReviews, actorId, uids).Where(x => x.IsCurrent).ToList(),
+                events.Where(e => e.DisputeId == id).Select(e => new DisputeEventDto(e.Action.ToString(),
+                    e.EffectiveVerdict is { } ev ? ReviewRules.Wire(ev) : null, e.Reason, uids.GetValueOrDefault(e.ActorUserId, "unknown"), e.OccurredAtUtc)).ToList(),
+                detReviews.Any(x => x.ReviewerUserId == actorId));
+        }).ToList();
+    }
+
+    private void AddEvent(Guid disputeId, ReviewDisputeAction action, DetectionVerdict? verdict, string? reason, Guid actorId, DateTime now) =>
+        db.ReviewDisputeEvents.Add(new ReviewDisputeEvent
+        {
+            DisputeId = disputeId, Action = action, EffectiveVerdict = verdict, Reason = reason, ActorUserId = actorId, OccurredAtUtc = now,
+        });
+
+    private void Audit(Mission mission, Guid flightId, string action, Guid actorId, string detail, DateTime now) =>
+        db.OperationalAuditEvents.Add(new OperationalAuditEvent
+        {
+            OrganizationUnitId = mission.OrganizationUnitId, MissionId = mission.Id, FlightId = flightId,
+            Action = action, ActorUserId = actorId, OccurredAtUtc = now, Detail = detail,
+        });
+
+    private static bool TryParseVersion(string? value, out byte[] bytes)
+    {
+        bytes = [];
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+        try { bytes = Convert.FromBase64String(value); return bytes.Length == 8; }
+        catch (FormatException) { return false; }
+    }
+}
