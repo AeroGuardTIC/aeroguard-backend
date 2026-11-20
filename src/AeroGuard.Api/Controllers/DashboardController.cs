@@ -13,9 +13,10 @@ namespace AeroGuard.Api.Controllers;
 public class DashboardController(IDashboardService dashboard) : ControllerBase
 {
     [HttpGet("api/v1/dashboard")]
-    public async Task<IActionResult> Get([FromQuery] DateOnly? from, [FromQuery] DateOnly? to, CancellationToken ct)
+    public async Task<IActionResult> Get([FromQuery] DateOnly? from, [FromQuery] DateOnly? to,
+        [FromQuery] string? missionCode, [FromQuery] string? missionName, CancellationToken ct)
     {
-        var result = await dashboard.GetAsync(User.GetUserId(), new DashboardQuery(from, to), ct);
+        var result = await dashboard.GetAsync(User.GetUserId(), new DashboardQuery(from, to, missionCode, missionName), ct);
         Response.Headers.CacheControl = "private, no-store";
         return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
     }

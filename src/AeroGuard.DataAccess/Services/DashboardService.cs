@@ -6,17 +6,20 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AeroGuard.DataAccess.Services;
 
-/// <summary>Read-only D65 aggregates over OperationalScope. No thresholds, risk scores or review status are invented.</summary>
+/// <summary>Read-only D65 aggregates over OperationalScope. No thresholds or risk scores are invented.</summary>
 public class DashboardService(AeroGuardDbContext db) : IDashboardService
 {
     // Shown to clients so missing panels are never mistaken for zero.
     private static readonly string[] NotAvailable =
     [
-        "humanReview: BE-5a human review is not implemented (Abi decisions pending)",
         "detectionsByClass: no verified model class map (D66); MOCK class labels are synthetic",
-        "disputes, inspectionReports, analyticsPdf: not implemented (S09/S10 held)",
+        "inspectionReports, analyticsPdf: not implemented (S10 held)",
         "sharedMissions: Editor/Viewer sharing is not implemented; PHI counts cover own missions only",
     ];
+
+    /// <summary>Per-attempt AI events are too fine-grained for a feed; the job event already says "analysis started".</summary>
+    private static readonly string[] FeedExcluded = ["AI_ATTEMPT_COMPLETED", "AI_ATTEMPT_FAILED", "AI_ATTEMPT_BLOCKED"];
+    private const int MaxMissionNameLength = 200;
 
     public async Task<ServiceResult<DashboardDto>> GetAsync(Guid actorId, DashboardQuery q, CancellationToken ct = default)
     {
@@ -25,12 +28,31 @@ public class DashboardService(AeroGuardDbContext db) : IDashboardService
             return ServiceResult<DashboardDto>.Fail(ServiceError.Forbidden);
         if (q.From > q.To)
             return ServiceResult<DashboardDto>.Fail(ServiceError.Validation, "'from' must not be after 'to'.");
+        if (!string.IsNullOrWhiteSpace(q.MissionCode) && !string.IsNullOrWhiteSpace(q.MissionName))
+            return ServiceResult<DashboardDto>.Fail(ServiceError.Validation, "Use either missionCode or missionName, not both.");
+        if (q.MissionName is { Length: > MaxMissionNameLength } || q.MissionCode is { Length: > 32 })
+            return ServiceResult<DashboardDto>.Fail(ServiceError.Validation, "missionCode or missionName is too long.");
 
-        var missions = OperationalScope.VisibleMissions(db, actor);
+        var scope = OperationalScope.VisibleMissions(db, actor);
+        var available = await scope.OrderByDescending(m => m.CreatedAtUtc)
+            .Select(m => new DashboardMissionDto(m.Code, m.Name, m.State.ToString())).ToListAsync(ct);
+
+        var missions = scope;
         if (q.From is { } from)
             missions = missions.Where(m => m.MissionDate >= from);
         if (q.To is { } to)
             missions = missions.Where(m => m.MissionDate <= to);
+        if (!string.IsNullOrWhiteSpace(q.MissionCode))
+        {
+            var code = q.MissionCode.Trim();
+            missions = missions.Where(m => m.Code == code);
+        }
+        if (!string.IsNullOrWhiteSpace(q.MissionName))
+        {
+            // SQL Server default collation compares case-insensitively; trailing spaces are ignored by '='.
+            var name = q.MissionName.Trim();
+            missions = missions.Where(m => m.Name == name);
+        }
 
         var flights = from f in db.Flights join m in missions on f.MissionId equals m.Id select f;
         var media = from a in db.MediaAssets join f in flights on a.FlightId equals f.Id select a;
@@ -41,6 +63,8 @@ public class DashboardService(AeroGuardDbContext db) : IDashboardService
                              where !db.AnalysisAttempts.Any(n => n.JobItemId == a.JobItemId && n.AttemptNumber > a.AttemptNumber)
                              select a;
 
+        var selected = await missions.OrderByDescending(m => m.CreatedAtUtc)
+            .Select(m => new DashboardMissionDto(m.Code, m.Name, m.State.ToString())).ToListAsync(ct);
         var missionStates = await missions.GroupBy(m => m.State).Select(g => new { g.Key, Count = g.Count() }).ToListAsync(ct);
         var flightStates = await flights.GroupBy(f => f.State).Select(g => new { g.Key, Count = g.Count() }).ToListAsync(ct);
         var mediaKinds = await media.GroupBy(a => a.Kind).Select(g => new { g.Key, Count = g.Count() }).ToListAsync(ct);
@@ -48,9 +72,31 @@ public class DashboardService(AeroGuardDbContext db) : IDashboardService
             .GroupBy(a => a.ProcessingState).Select(g => new { g.Key, Count = g.Count() }).ToListAsync(ct);
         var frames = await (from fr in db.VideoFrames join a in media on fr.MediaAssetId equals a.Id select fr).CountAsync(ct);
         var attemptStates = await latestAttempts.GroupBy(a => a.State).Select(g => new { g.Key, Count = g.Count() }).ToListAsync(ct);
-        var detections = await (from d in db.Detections join a in latestAttempts on d.AttemptId equals a.Id select d)
-            .GroupBy(d => d.Provenance).Select(g => new { g.Key, Count = g.Count() }).ToListAsync(ct);
+
+        // Current findings: per image/frame, only the newest run that analysed it (same rule as the video page), so a
+        // re-analysis replaces earlier boxes instead of adding to them.
+        // shortcut: resolved in memory per request; fine for one unit's data volume, move to SQL if it grows large.
+        var found = await (from d in db.Detections
+                           join a in latestAttempts on d.AttemptId equals a.Id
+                           join i in db.AiJobItems on a.JobItemId equals i.Id
+                           select new { d.Id, d.Provenance, i.MediaAssetId, i.VideoFrameId, a.JobId }).ToListAsync(ct);
+        var sourceJobs = await (from i in db.AiJobItems
+                                join j in jobs on i.JobId equals j.Id
+                                select new { i.MediaAssetId, i.VideoFrameId, j.CreatedAtUtc, JobId = j.Id }).ToListAsync(ct);
+        var newestJob = sourceJobs.GroupBy(s => (s.MediaAssetId, s.VideoFrameId))
+            .ToDictionary(g => g.Key, g => g.MaxBy(s => s.CreatedAtUtc)!.JobId);
+        var current = found.Where(f => newestJob.TryGetValue((f.MediaAssetId, f.VideoFrameId), out var job) && job == f.JobId).ToList();
+
+        var outcomes = await OutcomesAsync(current.Select(c => c.Id).ToList(), ct);
         var unitCode = await db.OrganizationUnits.Where(o => o.Id == actor.UnitId).Select(o => o.Code).SingleAsync(ct);
+        var activity = await (from e in db.OperationalAuditEvents
+                              join m in missions on e.MissionId equals m.Id
+                              join u in db.Users on e.ActorUserId equals u.Id
+                              where !FeedExcluded.Contains(e.Action)
+                              orderby e.Id descending
+                              select new ActivityDto(e.Action, m.Code, m.Name,
+                                  db.Flights.Where(f => f.Id == e.FlightId).Select(f => f.Code).FirstOrDefault(), u.PublicUid, e.OccurredAtUtc))
+            .Take(15).ToListAsync(ct);
 
         return ServiceResult<DashboardDto>.Ok(new DashboardDto(
             actor.IsSphi ? "SPHI_UNIT" : "PHI_OWN", unitCode, q.From, q.To,
@@ -61,9 +107,42 @@ public class DashboardService(AeroGuardDbContext db) : IDashboardService
             frames,
             Counts<MediaProcessingState>(videoStates.ToDictionary(x => x.Key, x => x.Count)),
             Counts<AnalysisAttemptState>(attemptStates.ToDictionary(x => x.Key, x => x.Count)),
-            detections.Where(x => x.Key == InferenceProvenance.Real).Sum(x => x.Count),
-            detections.Where(x => x.Key == InferenceProvenance.Mock).Sum(x => x.Count),
-            NotAvailable));
+            current.Count(x => x.Provenance == InferenceProvenance.Real),
+            current.Count(x => x.Provenance == InferenceProvenance.Mock),
+            NotAvailable, selected, available, outcomes, activity));
+    }
+
+    private async Task<ReviewOutcomesDto> OutcomesAsync(List<long> detectionIds, CancellationToken ct)
+    {
+        var latest = await db.DetectionReviews
+            .Where(r => detectionIds.Contains(r.DetectionId)
+                        && !db.DetectionReviews.Any(n => n.DetectionId == r.DetectionId && n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo))
+            .Select(r => new { r.DetectionId, r.Verdict }).ToListAsync(ct);
+        var disputes = await db.ReviewDisputes.Where(d => detectionIds.Contains(d.DetectionId))
+            .Select(d => new { d.DetectionId, d.State, d.EffectiveVerdict }).ToDictionaryAsync(d => d.DetectionId, ct);
+        var verdicts = latest.GroupBy(r => r.DetectionId).ToDictionary(g => g.Key, g => g.Select(x => x.Verdict).Distinct().ToList());
+
+        int notReviewed = 0, correct = 0, falsePositive = 0, wrongClass = 0, unsure = 0, disputed = 0;
+        foreach (var id in detectionIds)
+        {
+            DetectionVerdict? outcome = null;
+            if (disputes.TryGetValue(id, out var d))
+            {
+                if (d.State == ReviewDisputeState.Open) { disputed++; continue; }
+                outcome = d.EffectiveVerdict;
+            }
+            else if (verdicts.TryGetValue(id, out var vs))
+                outcome = vs.Count == 1 ? vs[0] : DetectionVerdict.Unsure; // reviewers differ without a dispute (e.g. UNSURE vs CORRECT)
+            switch (outcome)
+            {
+                case null: notReviewed++; break;
+                case DetectionVerdict.Correct: correct++; break;
+                case DetectionVerdict.FalsePositive: falsePositive++; break;
+                case DetectionVerdict.WrongClass: wrongClass++; break;
+                default: unsure++; break;
+            }
+        }
+        return new ReviewOutcomesDto(detectionIds.Count, notReviewed, correct, falsePositive, wrongClass, unsure, disputed);
     }
 
     /// <summary>Every enum value present (zero-filled) so the response shape is stable.</summary>

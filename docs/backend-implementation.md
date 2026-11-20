@@ -209,6 +209,22 @@ Abi approved Section 09, relayed by Thikal on 2026-11-19; the exact text is not 
 - **Migration:** additive only (3 tables, 8 indexes, 4 triggers); the script is `docs/migrations/20261119_HumanReview.sql`. It was applied to `AeroGuard_Manual` with Thikal's approval on 2026-11-19 and is applied automatically to `AeroGuard_Test` by ISO-1. The dev catalog `AeroGuard` was **not** migrated.
 - **Tests:** `ReviewTests` (chains, 409, dispute open/COI/resolve/reopen/no auto-close, UNSURE, scope, validation, append-only trigger) and `ReviewRuleTests`.
 
+## Dashboard (D65) scope picker, review outcomes, activity (2026-11-20, Thikal)
+
+`GET /api/v1/dashboard?from=&to=&missionCode=|missionName=`. Filters only narrow the caller's own scope; another PHI's mission code returns an empty selection. Sending both `missionCode` and `missionName` gives 400, as does a value that is too long. The name match is case-insensitive and trimmed: Thikal's "every mission with the same name".
+
+New response fields:
+- `selectedMissions`: the missions the counts cover.
+- `availableMissions`: the whole scope, for the picker.
+- `reviewOutcomes`: findings, notReviewed, correct, falsePositive, wrongClass, unsure, disputed.
+  - Open dispute counts as disputed. A resolved dispute counts under the SPHI's verdict.
+  - Reviewers who differ without a dispute count as unsure.
+- `recentActivity`: the last 15 audit events in the selection. Per-attempt AI events are excluded. Each event carries action, mission code and name, flight code, actor UID and time; free-text detail is not exposed.
+
+**Changed semantics:** `realDetections` and `mockDetections` now count only **current** findings: per image or frame, the newest run that analysed it, as on the video page. Re-analysis no longer double-counts. `notAvailable` no longer lists human review or disputes.
+
+Tests: `DashboardTests.Mission_and_same_name_filters_scope_every_panel_and_reanalysis_is_not_double_counted`.
+
 ## Known gaps / items for review
 
 - BE-4:

@@ -39,7 +39,9 @@ public class DashboardTests(MockAiFactory factory) : AnalysisTestBase(factory), 
         Assert.Equal((2, 1, 0), (a.AnalysisItemsByLatestAttemptState["Completed"], a.AnalysisItemsByLatestAttemptState["Queued"],
             a.AnalysisItemsByLatestAttemptState["Failed"]));
         Assert.Equal((0, mock), (a.RealDetections, a.MockDetections));
-        Assert.Contains(a.NotAvailable, n => n.StartsWith("humanReview"));
+        Assert.Contains(a.NotAvailable, n => n.StartsWith("detectionsByClass"));
+        Assert.DoesNotContain(a.NotAvailable, n => n.StartsWith("humanReview")); // S09 V1 review now exists
+        Assert.Equal((mock, mock, 0), (a.ReviewOutcomes.Findings, a.ReviewOutcomes.NotReviewed, a.ReviewOutcomes.Correct));
 
         var b = await DashboardAsync(ownerB); // another PHI of the same unit sees only own missions
         Assert.Equal((1, 0, 0), (b.MissionsByState["Active"], b.Images, b.MockDetections));
@@ -64,6 +66,55 @@ public class DashboardTests(MockAiFactory factory) : AnalysisTestBase(factory), 
         var inverted = await SendAsync(owner, HttpMethod.Get, "/api/v1/dashboard?from=2026-11-13&to=2026-11-12");
         Assert.Equal(HttpStatusCode.BadRequest, inverted.StatusCode);
         Assert.Equal("VALIDATION_FAILED", await CodeAsync(inverted));
+    }
+
+    [Fact]
+    public async Task Mission_and_same_name_filters_scope_every_panel_and_reanalysis_is_not_double_counted()
+    {
+        var unit = await Factory.CreateUnitAsync();
+        var (ownerA, _, missionA, flightA) = await ArrangeFlightAsync(unit);   // both missions are named "Synthetic media mission"
+        var (ownerB, _, missionB, flightB) = await ArrangeFlightAsync(unit);
+        await UploadPngAsync(ownerA, flightA.Code, 61);
+        await UploadPngAsync(ownerB, flightB.Code, 62);
+        var first = await CreateJobAsync(ownerA, flightA.Code, All);
+        await DrainAsync(first.Id);
+        var perRun = (await DetectionsAsync(ownerA, first.Id)).Count;
+        var second = await CreateJobAsync(ownerA, flightA.Code, All); // re-analysis of the same image
+        await DrainAsync(second.Id);
+
+        var a = await DashboardAsync(ownerA);
+        Assert.Equal(perRun, a.MockDetections); // the newer run replaces the older one
+        Assert.Equal(perRun, a.ReviewOutcomes.Findings);
+
+        var sphi = await LoginAsync(await Factory.CreateUserAsync(RoleKeys.Sphi, unitCode: unit));
+        var all = await DashboardAsync(sphi);
+        Assert.Equal(2, all.SelectedMissions.Count);
+        Assert.Equal(2, all.AvailableMissions.Count);
+
+        var one = await DashboardAsync(sphi, $"?missionCode={missionA.Code}");
+        Assert.Equal([missionA.Code], one.SelectedMissions.Select(m => m.Code));
+        Assert.Equal((1, perRun), (one.Images, one.MockDetections));
+        Assert.Equal(2, one.AvailableMissions.Count); // the picker still lists everything in scope
+        Assert.All(one.RecentActivity, e => Assert.Equal(missionA.Code, e.MissionCode));
+        Assert.Contains(one.RecentActivity, e => e.Action == "AI_JOB_CREATED");
+        Assert.DoesNotContain(one.RecentActivity, e => e.Action.StartsWith("AI_ATTEMPT_"));
+
+        var group = await DashboardAsync(sphi, "?missionName=" + Uri.EscapeDataString("  SYNTHETIC media mission "));
+        Assert.Equal(2, group.SelectedMissions.Count);
+        Assert.Equal(2, group.Images);
+
+        // Review outcomes follow the current findings.
+        var dets = await DetectionsAsync(ownerA, second.Id);
+        var reviewed = await SendAsync(ownerA, HttpMethod.Post, $"/api/v1/detections/{dets[0].Id}/reviews", new { verdict = "CORRECT", expectedVersion = 0 });
+        Assert.Equal(HttpStatusCode.OK, reviewed.StatusCode);
+        var afterReview = await DashboardAsync(ownerA);
+        Assert.Equal((1, perRun - 1), (afterReview.ReviewOutcomes.Correct, afterReview.ReviewOutcomes.NotReviewed));
+
+        // Another PHI's mission code is not a way in: the filter only narrows the caller's own scope.
+        Assert.Empty((await DashboardAsync(ownerB, $"?missionCode={missionA.Code}")).SelectedMissions);
+        var both = await SendAsync(sphi, HttpMethod.Get, $"/api/v1/dashboard?missionCode={missionA.Code}&missionName=x");
+        Assert.Equal(HttpStatusCode.BadRequest, both.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(sphi, HttpMethod.Get, "/api/v1/dashboard?missionName=" + new string('x', 201))).StatusCode);
     }
 
     [Fact]
