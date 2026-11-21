@@ -32,6 +32,7 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
     public DbSet<DetectionReview> DetectionReviews => Set<DetectionReview>();
     public DbSet<ReviewDispute> ReviewDisputes => Set<ReviewDispute>();
     public DbSet<ReviewDisputeEvent> ReviewDisputeEvents => Set<ReviewDisputeEvent>();
+    public DbSet<InspectionReport> InspectionReports => Set<InspectionReport>();
 
     public const string MissionCodeSequence = "MissionCodeSequence";
 
@@ -289,6 +290,23 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             e.HasIndex(x => x.DisputeId);
             e.HasOne<ReviewDispute>().WithMany().HasForeignKey(x => x.DisputeId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ActorUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // S10 Inspection report versions: immutable, one version number per mission (allocated under the mission lock).
+        builder.Entity<InspectionReport>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_InspectionReports_AppendOnly"));
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(10);
+            e.Property(x => x.Code).HasMaxLength(32).IsRequired();
+            e.HasIndex(x => x.Code).IsUnique();
+            e.HasIndex(x => new { x.MissionId, x.VersionNo }).IsUnique();
+            e.Property(x => x.StorageKey).HasMaxLength(200).IsRequired();
+            e.HasIndex(x => x.StorageKey).IsUnique();
+            e.Property(x => x.Sha256).HasMaxLength(32).IsFixedLength().IsRequired();
+            e.Property(x => x.SourceJson).IsRequired();
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OrganizationUnit>().WithMany().HasForeignKey(x => x.OrganizationUnitId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

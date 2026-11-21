@@ -34,7 +34,8 @@ public class DashboardTests(MockAiFactory factory) : AnalysisTestBase(factory), 
         var a = await DashboardAsync(ownerA);
         Assert.Equal(("PHI_OWN", unit), (a.Scope, a.UnitCode));
         Assert.Equal(1, a.MissionsByState["Active"]);
-        Assert.Equal(1, a.FlightsByState["Planned"]); // AI never moves the D13 flight state
+        // One image failed and its retry is still queued: the flight has evidence but is not fully analysed.
+        Assert.Equal((0, 1), (a.FlightsByState["Planned"], a.FlightsByState["Uploaded"]));
         Assert.Equal((3, 0, 0), (a.Images, a.Videos, a.ExtractedFrames));
         Assert.Equal((2, 1, 0), (a.AnalysisItemsByLatestAttemptState["Completed"], a.AnalysisItemsByLatestAttemptState["Queued"],
             a.AnalysisItemsByLatestAttemptState["Failed"]));

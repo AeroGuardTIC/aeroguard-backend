@@ -225,6 +225,30 @@ New response fields:
 
 Tests: `DashboardTests.Mission_and_same_name_filters_scope_every_panel_and_reanalysis_is_not_double_counted`.
 
+## Flight states and Inspection reports V1 (2026-11-21, migration `InspectionReports`)
+Approvals relayed by Thikal on 2026-11-21 (the exact text is not recorded). The choices are in workspace `STATUS.md`.
+- **Flight state (OPS-G19, system-derived).**
+  - `FlightProgress.RecalculateAsync` derives Planned/Uploaded/Analyzed/Reviewed from `FlightEvidence`, which holds the current run per image/frame. The derivation rules are `ReviewCoverage.DeriveFlightState` / `Effective`.
+  - It runs after the triggering change commits, in its own transaction, behind `sp_getapplock` per flight, with a compare-and-set on `State`. It writes the audit `FLIGHT_STATE_DERIVED`.
+  - It never touches `Completed`; completing stays a manual Owner/SPHI step.
+  - Failed AI never advances the state. UNSURE without an SPHI resolution, or an open dispute, keeps the flight at Analyzed.
+  - The D61 reopen re-derives the state. `AnalysisWorker` backfills flights that have evidence but are still Planned.
+- **Reports** (`ReportService`, `ReportsController`):
+  - `GET /api/v1/missions/{code}/reports/readiness`
+  - `GET|POST /api/v1/missions/{code}/reports` with body `{ "kind": "DRAFT" | "FINAL" }`
+  - `GET /api/v1/reports/{id}/pdf`
+- **Visibility** is the same as the mission's. Downloads re-check access at request time.
+- **Readiness** (`ReportReadiness.Evaluate`):
+  - Blockers: not analysed, running, frames pending, not reviewed, UNSURE, open dispute.
+  - Disclosures: failed items, failed extraction, empty flights, images/frames with no box, MOCK, and the D35 V1 gap.
+  - Generation happens only while the mission is Active (RPT-G08 default).
+- **Versioning.** The version number is allocated under the mission lock (`MissionFlightCounters`), with unique `(MissionId, VersionNo)` and `Code`. The table is append-only by trigger.
+  - The PDF is stored at `reports/{mission}/{id}.pdf` through `IMediaStorage.ImportFileAsync` (never overwrites). The SHA-256 is stored.
+  - `SourceJson` freezes the included source, detection and review heads.
+- **PDF** (QuestPDF 2026.9.2, Community licence set in `AddDataAccess`). Contents follow D09: original + annotated pair (SVG boxes in the stored pixel grid), confidence, verdicts with comments, disputes, readiness, and the "potential risk" wording. A MOCK or DRAFT watermark goes on every page.
+  - `shortcut:` rendered synchronously while the mission lock is held; move to a job if reports get large.
+  - Missing glyphs (Sinhala/Tamil) render blank instead of failing.
+
 ## Known gaps / items for review
 
 - BE-4:

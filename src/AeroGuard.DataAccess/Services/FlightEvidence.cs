@@ -1,0 +1,103 @@
+using AeroGuard.Business.Review;
+using AeroGuard.DataAccess.Data;
+using AeroGuard.Models.Enums;
+using Microsoft.EntityFrameworkCore;
+
+namespace AeroGuard.DataAccess.Services;
+
+internal sealed record EvidenceReview(string ReviewerUid, int VersionNo, DetectionVerdict Verdict, string? Comment, DateTime AtUtc);
+
+internal sealed record EvidenceDetection(
+    long Id, string ClassName, double Confidence, double XMin, double YMin, double XMax, double YMax, InferenceProvenance Provenance,
+    IReadOnlyList<EvidenceReview> Reviews, ReviewDisputeState? Dispute, DetectionVerdict? ResolvedVerdict)
+{
+    public DetectionVerdict? Effective => ReviewCoverage.Effective(Reviews.Select(r => r.Verdict).ToList(), Dispute, ResolvedVerdict);
+}
+
+/// <summary>One analysable unit: a still image, or one extracted frame of a video. State = the current run's latest attempt.</summary>
+internal sealed record EvidenceSource(
+    Guid MediaId, Guid? FrameId, MediaKind Kind, string Name, long? TimestampMs, string StorageKey,
+    AnalysisAttemptState? State, InferenceProvenance? Provenance, string? ModelName, string? ModelVersion, int? Width, int? Height,
+    IReadOnlyList<EvidenceDetection> Detections);
+
+internal sealed record FlightEvidenceSet(Guid FlightId, int MediaCount, int VideosNotReady, int VideosExtractionFailed, IReadOnlyList<EvidenceSource> Sources)
+{
+    /// <summary>Every video has its frames and every image/frame has a successful current run (Failed never counts).</summary>
+    public bool AllAnalysed => MediaCount > 0 && VideosNotReady == 0 && Sources.All(s => s.State == AnalysisAttemptState.Completed);
+    public bool AllReviewed => AllAnalysed && Sources.All(s => s.Detections.All(d => d.Effective is not null));
+}
+
+/// <summary>
+/// Current evidence of flights: per image/frame only the newest run that covered it (same rule as the dashboard, video
+/// page and review queue), its latest attempt, its boxes and each reviewer's current verdict.
+/// </summary>
+internal static class FlightEvidence
+{
+    public static async Task<Dictionary<Guid, FlightEvidenceSet>> LoadAsync(AeroGuardDbContext db, IReadOnlyCollection<Guid> flightIds, CancellationToken ct)
+    {
+        var media = await db.MediaAssets.AsNoTracking().Where(a => flightIds.Contains(a.FlightId))
+            .Select(a => new { a.Id, a.FlightId, a.Kind, a.OriginalFileName, a.StorageKey, a.ProcessingState }).ToListAsync(ct);
+        var frames = await (from fr in db.VideoFrames
+                            join a in db.MediaAssets on fr.MediaAssetId equals a.Id
+                            where flightIds.Contains(a.FlightId) && a.ProcessingState == MediaProcessingState.Completed
+                            select new { fr.Id, fr.MediaAssetId, fr.FrameIndex, fr.TimestampMs, fr.StorageKey }).AsNoTracking().ToListAsync(ct);
+
+        var jobs = db.AiJobs.Where(j => flightIds.Contains(j.FlightId));
+        var items = await (from i in db.AiJobItems join j in jobs on i.JobId equals j.Id
+                           select new { i.Id, i.MediaAssetId, i.VideoFrameId, j.CreatedAtUtc }).ToListAsync(ct);
+        var newestItem = items.GroupBy(i => i.VideoFrameId ?? i.MediaAssetId!.Value)
+            .ToDictionary(g => g.Key, g => g.MaxBy(i => i.CreatedAtUtc)!.Id);
+
+        var latest = from a in db.AnalysisAttempts join j in jobs on a.JobId equals j.Id
+                     where !db.AnalysisAttempts.Any(n => n.JobItemId == a.JobItemId && n.AttemptNumber > a.AttemptNumber)
+                     select a;
+        var attempts = (await latest.Select(a => new { a.Id, a.JobItemId, a.State, a.Provenance, a.ModelName, a.ModelVersion, a.ImageWidth, a.ImageHeight })
+            .ToListAsync(ct)).ToDictionary(a => a.JobItemId);
+
+        var detections = await (from d in db.Detections join a in latest on d.AttemptId equals a.Id
+                                select new { d.Id, d.AttemptId, d.LocalIndex, d.ClassName, d.Confidence, d.XMin, d.YMin, d.XMax, d.YMax, d.Provenance }).ToListAsync(ct);
+        var reviews = await (from r in db.DetectionReviews
+                             join d in db.Detections on r.DetectionId equals d.Id
+                             join a in latest on d.AttemptId equals a.Id
+                             join u in db.Users on r.ReviewerUserId equals u.Id
+                             where !db.DetectionReviews.Any(n => n.DetectionId == r.DetectionId && n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo)
+                             select new { r.DetectionId, u.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc }).ToListAsync(ct);
+        var disputes = await db.ReviewDisputes.Where(d => flightIds.Contains(d.FlightId))
+            .Select(d => new { d.DetectionId, d.State, d.EffectiveVerdict }).ToDictionaryAsync(d => d.DetectionId, ct);
+
+        var reviewsBy = reviews.ToLookup(r => r.DetectionId);
+        var detectionsBy = detections.ToLookup(d => d.AttemptId);
+
+        EvidenceSource Source(Guid mediaId, Guid? frameId, MediaKind kind, string name, long? ts, string key)
+        {
+            var att = newestItem.TryGetValue(frameId ?? mediaId, out var itemId) ? attempts.GetValueOrDefault(itemId) : null;
+            var boxes = att is null ? [] : detectionsBy[att.Id].OrderBy(d => d.LocalIndex).Select(d =>
+            {
+                var dispute = disputes.GetValueOrDefault(d.Id);
+                return new EvidenceDetection(d.Id, d.ClassName, d.Confidence, d.XMin, d.YMin, d.XMax, d.YMax, d.Provenance,
+                    reviewsBy[d.Id].OrderBy(r => r.CreatedAtUtc).Select(r => new EvidenceReview(r.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc)).ToList(),
+                    dispute?.State, dispute?.EffectiveVerdict);
+            }).ToList();
+            return new EvidenceSource(mediaId, frameId, kind, name, ts, key, att?.State, att?.Provenance, att?.ModelName, att?.ModelVersion,
+                att?.ImageWidth, att?.ImageHeight, boxes);
+        }
+
+        var framesBy = frames.ToLookup(f => f.MediaAssetId);
+        return flightIds.ToDictionary(id => id, id =>
+        {
+            var mine = media.Where(m => m.FlightId == id).OrderBy(m => m.OriginalFileName).ToList();
+            var sources = new List<EvidenceSource>();
+            foreach (var m in mine)
+            {
+                if (m.Kind == MediaKind.Image)
+                    sources.Add(Source(m.Id, null, m.Kind, m.OriginalFileName, null, m.StorageKey));
+                else
+                    sources.AddRange(framesBy[m.Id].OrderBy(f => f.FrameIndex)
+                        .Select(f => Source(m.Id, f.Id, m.Kind, m.OriginalFileName, f.TimestampMs, f.StorageKey)));
+            }
+            var notReady = mine.Count(m => m.Kind == MediaKind.Video && m.ProcessingState != MediaProcessingState.Completed);
+            var failed = mine.Count(m => m.Kind == MediaKind.Video && m.ProcessingState is MediaProcessingState.Failed or MediaProcessingState.Blocked);
+            return new FlightEvidenceSet(id, mine.Count, notReady, failed, sources);
+        });
+    }
+}

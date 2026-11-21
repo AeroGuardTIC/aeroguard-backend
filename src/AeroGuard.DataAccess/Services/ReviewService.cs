@@ -13,7 +13,7 @@ namespace AeroGuard.DataAccess.Services;
 /// Same scope as missions: invisible → 404, SUPER_ADMIN/unit-less → 403. Reviews are written only while the
 /// mission is Active (D60). AI output is never edited; human evidence is appended beside it.
 /// </summary>
-public class ReviewService(AeroGuardDbContext db, TimeProvider clock) : IReviewService
+public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProgress progress) : IReviewService
 {
     public async Task<ServiceResult<IReadOnlyList<DetectionReviewsDto>>> ListForJobAsync(Guid actorId, Guid jobId, CancellationToken ct = default)
     {
@@ -97,6 +97,7 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock) : IReviewS
         {
             return ServiceResult<DetectionReviewsDto>.Stale((current + 1).ToString());
         }
+        await progress.RecalculateAsync(target.FlightId, actor.Id, ct);
         return ServiceResult<DetectionReviewsDto>.Ok((await SummariesAsync(actor.Id, [detectionId], ct)).Single());
     }
 
@@ -181,6 +182,7 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock) : IReviewS
             var currentVersion = await db.ReviewDisputes.AsNoTracking().Where(d => d.Id == disputeId).Select(d => d.RowVersion).SingleAsync(ct);
             return ServiceResult<DisputeDto>.Stale(Convert.ToBase64String(currentVersion));
         }
+        await progress.RecalculateAsync(dispute.FlightId, actor.Id, ct);
         return ServiceResult<DisputeDto>.Ok((await DisputesAsync(actor.Id, [disputeId], ct)).Single());
     }
 

@@ -144,6 +144,13 @@ public class AeroGuardApiFactory : WebApplicationFactory<Program>
     /// Test arrangement only: upload/AI/review (BE-3+) do not exist yet, so evidence-driven flight states
     /// are placed directly to exercise the approved Completed/D61 rules.
     /// </summary>
+    public async Task SetMissionStateAsync(string missionCode, MissionState state)
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AeroGuardDbContext>();
+        await db.Missions.Where(m => m.Code == missionCode).ExecuteUpdateAsync(s => s.SetProperty(m => m.State, state));
+    }
+
     public async Task SetFlightStateAsync(string flightCode, FlightState state)
     {
         using var scope = Services.CreateScope();

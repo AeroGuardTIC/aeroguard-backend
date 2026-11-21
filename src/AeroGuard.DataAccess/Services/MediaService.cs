@@ -14,9 +14,9 @@ namespace AeroGuard.DataAccess.Services;
 /// <summary>
 /// Post-flight media intake (S07 §07.6, Abi video workflow). Same scope as missions: invisible → 404,
 /// visible-but-forbidden → 403. Files are identified and validated by their bytes, hashed, stored privately,
-/// and never overwritten. Upload does not start AI and does not change the D13 flight lifecycle (OPS-G19).
+/// and never overwritten. Upload does not start AI; the D13 flight state is then re-derived (OPS-G19, <see cref="FlightProgress"/>).
 /// </summary>
-public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, IOptions<MediaOptions> options, TimeProvider clock) : IMediaService
+public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, IOptions<MediaOptions> options, TimeProvider clock, FlightProgress progress) : IMediaService
 {
     public const string UserUpload = "USER_UPLOAD";
     private static readonly FlightState[] UploadableFlightStates = [FlightState.Planned, FlightState.Uploaded, FlightState.Analyzed];
@@ -138,6 +138,7 @@ public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, 
                 throw;
             }
 
+            await progress.RecalculateAsync(target.Flight.Id, actor.Id, ct);
             var dto = (await ProjectAsync(actor, db.MediaAssets.Where(a => a.Id == mediaId), ct)).Single();
             return ServiceResult<Created<MediaDto>>.Ok(new Created<MediaDto>(dto, false));
         }

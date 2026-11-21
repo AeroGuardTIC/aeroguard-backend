@@ -23,6 +23,7 @@ public class AnalysisProcessor(
     IAiInferenceAdapter adapter,
     IOptions<AiInferenceOptions> options,
     TimeProvider clock,
+    FlightProgress progress,
     ILogger<AnalysisProcessor> log)
 {
     private readonly AiInferenceOptions _opt = options.Value;
@@ -131,6 +132,7 @@ SELECT Id, DeliveryCount FROM @claimed;").ToListAsync(ct);
         await db.SaveChangesAsync(ct);
         await AnalysisService.RecomputeJobStateAsync(db, work.Job.Id, now2, ct);
         await tx.CommitAsync(ct);
+        await RecalculateIfJobDoneAsync(work, ct);
         return (AnalysisOutcome.Completed, claim.Id);
     }
 
@@ -156,7 +158,16 @@ SELECT Id, DeliveryCount FROM @claimed;").ToListAsync(ct);
         await db.SaveChangesAsync(ct);
         await AnalysisService.RecomputeJobStateAsync(db, work.Job.Id, now, ct);
         await tx.CommitAsync(ct);
+        await RecalculateIfJobDoneAsync(work, ct);
         return (state == AnalysisAttemptState.Blocked ? AnalysisOutcome.Blocked : AnalysisOutcome.Failed, claim.Id);
+    }
+
+    /// <summary>The flight state can only move when a whole run ends, so a 600-frame run recalculates once, not 600 times.</summary>
+    private async Task RecalculateIfJobDoneAsync(Work work, CancellationToken ct)
+    {
+        var state = await db.AiJobs.Where(j => j.Id == work.Job.Id).Select(j => j.State).SingleAsync(ct);
+        if (state is not (AnalysisJobState.Queued or AnalysisJobState.Processing))
+            await progress.RecalculateAsync(work.Job.FlightId, work.Attempt.RequestedByUserId, ct);
     }
 
     // Processing is a system action on behalf of the requester (same convention as frame extraction).

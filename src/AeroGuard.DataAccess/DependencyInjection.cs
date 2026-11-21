@@ -90,6 +90,12 @@ public static class DependencyInjection
         });
         services.AddScoped<IAnalysisService, AnalysisService>();
         services.AddScoped<AnalysisProcessor>();
+        services.AddScoped<FlightProgress>();
+        services.AddScoped<AeroGuard.Business.Reports.IReportService, ReportService>();
+        // QuestPDF Community licence (free below USD 1M annual revenue; Thikal/Abi to confirm it fits the project).
+        QuestPDF.Settings.License = QuestPDF.Infrastructure.LicenseType.Community;
+        // Names/comments may use Sinhala/Tamil; no such font is embedded yet, so missing glyphs render blank instead of failing.
+        QuestPDF.Settings.ThrowOnMissingTextGlyphs = false;
         services.AddScoped<AeroGuard.Business.Review.IReviewService, ReviewService>();
         services.AddScoped<AeroGuard.Business.Dashboard.IDashboardService, DashboardService>();
         services.AddScoped<DatabaseSeeder>();

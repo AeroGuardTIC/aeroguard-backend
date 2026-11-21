@@ -16,7 +16,7 @@ namespace AeroGuard.DataAccess.Services;
 /// Manual AI jobs (S08 §08.3–08.6). Authorization and the frozen selection are settled before anything is queued;
 /// upload never starts AI. Same scope as missions: invisible → 404, SUPER_ADMIN/unit-less → 403.
 /// </summary>
-public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInferenceOptions> options, TimeProvider clock) : IAnalysisService
+public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInferenceOptions> options, TimeProvider clock, FlightProgress progress) : IAnalysisService
 {
     // Same gate as upload: Reviewed/Completed flights and non-Active missions are read-only (D60/D61, OPS-G19).
     private static readonly FlightState[] AnalyzableFlightStates = [FlightState.Planned, FlightState.Uploaded, FlightState.Analyzed];
@@ -140,6 +140,7 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
             });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await progress.RecalculateAsync(target.Flight.Id, actor.Id, ct); // a new run is not finished: back to Uploaded
 
         var dto = await GetJobAsync(actorId, job.Id, ct);
         return ServiceResult<Created<AnalysisJobDto>>.Ok(new Created<AnalysisJobDto>(dto.Value!, false));
@@ -184,6 +185,7 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
         await db.SaveChangesAsync(ct);
         await RecomputeJobStateAsync(db, jobId, now, ct);
         await tx.CommitAsync(ct);
+        await progress.RecalculateAsync(target.Flight.Id, actor.Id, ct);
         return await GetJobAsync(actorId, jobId, ct);
     }
 

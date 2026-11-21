@@ -24,3 +24,10 @@ public enum ReviewDisputeAction
     Resolved = 2,
     Reopened = 3,
 }
+
+/// <summary>Inspection report content classification (S10 §10.3). FINAL needs the readiness rules; it is not a field sign-off.</summary>
+public enum ReportKind
+{
+    Draft = 1,
+    Final = 2,
+}

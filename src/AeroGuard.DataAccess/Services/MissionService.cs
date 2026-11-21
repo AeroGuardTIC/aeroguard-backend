@@ -19,7 +19,7 @@ namespace AeroGuard.DataAccess.Services;
 /// PHI = own missions in current unit, SPH = missions of own unit, SUPER_ADMIN = none.
 /// Invisible targets → NotFound (404); visible but not allowed → Forbidden (403).
 /// </summary>
-public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) : IMissionService
+public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, FlightProgress progress) : IMissionService
 {
     private static readonly DateOnly MinMissionDate = new(2020, 1, 1);
     private static readonly int[] AllowedPageSizes = [20, 50, 100];
@@ -335,6 +335,10 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) :
         var parentState = await db.Missions.AsNoTracking().Where(m => m.Id == mission.Id).Select(m => m.State).SingleAsync(ct);
         if (LifecycleRules.Flight(flight.State, target, isOwner, actor.IsSphi, hasReason, parentState) != TransitionDecision.Allowed)
             return await RollbackAsync<FlightDto>(tx, ServiceError.InvalidState, "The parent mission must be Active.", ct);
+        // Completion checklist: the evidence itself, not only the stored (derived) state, must be fully reviewed now.
+        if (target == FlightState.Completed && !(await FlightEvidence.LoadAsync(db, [flight.Id], ct))[flight.Id].AllReviewed)
+            return await RollbackAsync<FlightDto>(tx, ServiceError.InvalidState,
+                "Not every AI finding of this flight has a definite human review (or a dispute is open). Reload the flight.", ct);
 
         var now = Now();
         var from = flight.State;
@@ -343,7 +347,12 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) :
         flight.StateChangedAtUtc = now;
         flight.UpdatedAtUtc = now;
         Audit(mission, flight.Id, "FLIGHT_STATE_CHANGED", actor.Id, Detail(from, target, c.Reason), now);
-        return await SaveVersionedAsync(flight, () => GetFlightDtoAsync(actor, flight.Id, ct), ct, tx);
+        var saved = await SaveVersionedAsync(flight, () => GetFlightDtoAsync(actor, flight.Id, ct), ct, tx);
+        if (!saved.Succeeded || target == FlightState.Completed)
+            return saved;
+        // D61 reopen: a review or dispute recorded while the flight was Completed must count again.
+        await progress.RecalculateAsync(flight.Id, actor.Id, ct);
+        return ServiceResult<FlightDto>.Ok((await GetFlightDtoAsync(actor, flight.Id, ct))!);
     }
 
     // ---------------- Scope and loading ----------------

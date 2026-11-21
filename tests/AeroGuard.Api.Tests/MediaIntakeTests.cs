@@ -187,11 +187,11 @@ public class MediaIntakeTests(AeroGuardApiFactory factory) : MediaTestBase(facto
         Assert.Equal(HttpStatusCode.Conflict, afterReview.StatusCode);
         Assert.Equal("INVALID_STATE", await AuthEndpointTests.CodeAsync(afterReview));
 
-        // Upload does not move the D13 flight lifecycle (OPS-G19 undecided).
+        // OPS-G19 system-derived: the first accepted file moves Planned -> Uploaded.
         var (owner2, _, _, flight2) = await ArrangeFlightAsync();
         await UploadAsync(owner2, flight2.Code, SyntheticMedia.Png(32), "ok.png");
         var after = await (await SendAsync(owner2, HttpMethod.Get, $"/api/v1/flights/{flight2.Code}")).Content.ReadFromJsonAsync<FlightDto>();
-        Assert.Equal("Planned", after!.State);
+        Assert.Equal("Uploaded", after!.State);
     }
 
     [Fact]

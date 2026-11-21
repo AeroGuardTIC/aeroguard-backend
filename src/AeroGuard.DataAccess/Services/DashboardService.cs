@@ -13,7 +13,7 @@ public class DashboardService(AeroGuardDbContext db) : IDashboardService
     private static readonly string[] NotAvailable =
     [
         "detectionsByClass: no verified model class map (D66); MOCK class labels are synthetic",
-        "inspectionReports, analyticsPdf: not implemented (S10 held)",
+        "analyticsPdf: not implemented (S10 D67/D68); Inspection reports are on the Reports page",
         "sharedMissions: Editor/Viewer sharing is not implemented; PHI counts cover own missions only",
     ];
 
