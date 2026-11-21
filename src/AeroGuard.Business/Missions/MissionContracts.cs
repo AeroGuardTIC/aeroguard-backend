@@ -5,7 +5,8 @@ namespace AeroGuard.Business.Missions;
 public record MissionDto(
     string Code, string Name, string LocationName, DateOnly MissionDate, string? Notes, string State,
     string OrganizationUnitCode, string CreatedByPublicUid, bool IsOwner,
-    DateTime CreatedAtUtc, DateTime UpdatedAtUtc, DateTime StateChangedAtUtc, int FlightCount, string Version);
+    DateTime CreatedAtUtc, DateTime UpdatedAtUtc, DateTime StateChangedAtUtc, int FlightCount, string Version,
+    string Access); // OWNER / SUPERVISOR / EDITOR / VIEWER (S06 §06.3)
 
 public record FlightDto(
     string Code, string MissionCode, int FlightNo, string State, string? Notes, DateTime? CapturedAtUtc,

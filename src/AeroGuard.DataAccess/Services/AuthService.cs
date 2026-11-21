@@ -286,6 +286,37 @@ public class AuthService(
         return await OpenSessionAsync(user, roleKey, "FIRST_LOGIN_COMPLETED", "PASSWORD_CHANGED", ct);
     }
 
+    public async Task<ServiceResult<AuthTokens>> ChangeOwnPasswordAsync(Guid userId, string currentPassword, string newPassword, CancellationToken ct = default)
+    {
+        var policyError = PasswordRules.Validate(newPassword)
+                          ?? (currentPassword == newPassword ? "The new password must differ from the current one." : null);
+        if (policyError is not null)
+            return ServiceResult<AuthTokens>.Fail(ServiceError.Validation, policyError);
+
+        var user = await users.FindByIdAsync(userId.ToString());
+        if (user is null || user.AccountStatus != AccountStatus.Active || await users.IsLockedOutAsync(user))
+            return AuthRequired();
+        if (user.MustChangePassword)
+            return ServiceResult<AuthTokens>.Fail(ServiceError.InvalidState, "A temporary password is pending: use the password-change popup.");
+
+        var changed = await users.ChangePasswordAsync(user, currentPassword, newPassword);
+        if (!changed.Succeeded)
+        {
+            var mismatch = changed.Errors.Any(e => e.Code == nameof(IdentityErrorDescriber.PasswordMismatch));
+            if (mismatch)
+                await users.AccessFailedAsync(user); // counts toward the D55 lockout like a failed sign-in
+            await RecordAsync(user.Id, "PASSWORD_CHANGE_FAILED", null, null, ct);
+            return ServiceResult<AuthTokens>.Fail(ServiceError.Validation,
+                mismatch ? "The current password is incorrect." : "The new password was not accepted.");
+        }
+        await users.ResetAccessFailedCountAsync(user);
+        var roleKey = await GetRoleKeyAsync(user);
+        if (roleKey is null)
+            return AuthRequired();
+        // The stamp rotated: every other session is dead. Open a fresh one for this browser.
+        return await OpenSessionAsync(user, roleKey, "PASSWORD_CHANGED", "PASSWORD_CHANGED", ct);
+    }
+
     public async Task<ServiceResult<UserProfile>> GetProfileAsync(Guid userId, CancellationToken ct = default)
     {
         var user = await users.FindByIdAsync(userId.ToString());

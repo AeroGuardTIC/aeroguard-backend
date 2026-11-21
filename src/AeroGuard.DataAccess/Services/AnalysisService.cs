@@ -31,6 +31,8 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
         var target = await FindTargetAsync(actor, flightCode, ct);
         if (target is null)
             return Fail<Created<AnalysisJobDto>>(ServiceError.NotFound);
+        if (!OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, target.Mission.Id, ct)))
+            return Fail<Created<AnalysisJobDto>>(ServiceError.Forbidden); // Viewer
         var stateError = LifecycleError(target.Mission, target.Flight);
         if (stateError is not null)
             return Fail<Created<AnalysisJobDto>>(ServiceError.InvalidState, stateError);
@@ -158,6 +160,8 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
                             select new Target(f, m)).AsNoTracking().SingleOrDefaultAsync(ct);
         if (target is null)
             return Fail<AnalysisJobDto>(ServiceError.NotFound);
+        if (!OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, target.Mission.Id, ct)))
+            return Fail<AnalysisJobDto>(ServiceError.Forbidden); // Viewer
         var stateError = LifecycleError(target.Mission, target.Flight);
         if (stateError is not null)
             return Fail<AnalysisJobDto>(ServiceError.InvalidState, stateError);

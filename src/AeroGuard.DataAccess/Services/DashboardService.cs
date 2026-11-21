@@ -14,7 +14,6 @@ public class DashboardService(AeroGuardDbContext db) : IDashboardService
     [
         "detectionsByClass: no verified model class map (D66); MOCK class labels are synthetic",
         "analyticsPdf: not implemented (S10 D67/D68); Inspection reports are on the Reports page",
-        "sharedMissions: Editor/Viewer sharing is not implemented; PHI counts cover own missions only",
     ];
 
     /// <summary>Per-attempt AI events are too fine-grained for a feed; the job event already says "analysis started".</summary>

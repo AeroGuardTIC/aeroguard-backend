@@ -119,6 +119,153 @@ public class AccountService(
             : ServiceResult<AccountSummary>.Fail(ServiceError.NotFound);
     }
 
+    public async Task<ServiceResult<IReadOnlyList<AccountRowDto>>> ListAsync(Guid actorId, CancellationToken ct = default)
+    {
+        var actor = await ActiveActorAsync(actorId);
+        if (actor is null)
+            return ServiceResult<IReadOnlyList<AccountRowDto>>.Fail(ServiceError.Forbidden);
+        var role = await RoleOfAsync(actor.Id, ct);
+        if (role is not (RoleKeys.SuperAdmin or RoleKeys.Sphi) || (role == RoleKeys.Sphi && actor.OrganizationUnitId is null))
+            return ServiceResult<IReadOnlyList<AccountRowDto>>.Fail(ServiceError.Forbidden);
+        return ServiceResult<IReadOnlyList<AccountRowDto>>.Ok(await RowsAsync(role == RoleKeys.Sphi ? actor.OrganizationUnitId : null, null, ct));
+    }
+
+    public async Task<ServiceResult<AccountRowDto>> SetStatusAsync(Guid actorId, string publicUid, string? status, string? reason, CancellationToken ct = default)
+    {
+        AccountStatus? wanted = status?.Trim().ToUpperInvariant() switch { "ACTIVE" => AccountStatus.Active, "DISABLED" => AccountStatus.Disabled, _ => null };
+        if (wanted is null)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.Validation, "status must be ACTIVE or DISABLED.");
+        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length is < 3 or > 400)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.Validation, "A reason of 3-400 characters is required.");
+        var (target, targetRole, fail) = await ManageableAsync<AccountRowDto>(actorId, publicUid, ct);
+        if (fail is not null)
+            return fail;
+        if (target!.AccountStatus == wanted)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.InvalidState, $"The account is already {wanted.Value.ToString().ToUpperInvariant()}.");
+        if (wanted == AccountStatus.Disabled && targetRole == RoleKeys.Sphi)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.InvalidState,
+                "Disabling an SPHI is HELD (D22): their PHIs must be transferred first, and that workflow is not approved yet.");
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        target.AccountStatus = wanted.Value;
+        var updated = await users.UpdateAsync(target);
+        if (!updated.Succeeded)
+            return await FailConflictAsync<AccountRowDto>(tx, ct);
+        if (wanted == AccountStatus.Disabled)
+        {
+            // New stamp + revoked refresh: the account's open sessions fail at their next request.
+            var stamped = await users.UpdateSecurityStampAsync(target);
+            if (!stamped.Succeeded)
+                return await FailConflictAsync<AccountRowDto>(tx, ct);
+            await auth.RevokeSessionsAsync(target.Id, "ACCOUNT_DISABLED", now, ct);
+        }
+        db.AccountSecurityEvents.Add(new AccountSecurityEvent
+        {
+            UserId = target.Id, ActorUserId = actorId, OccurredAtUtc = now,
+            EventType = wanted == AccountStatus.Disabled ? "ACCOUNT_DISABLED" : "ACCOUNT_ENABLED", Detail = reason.Trim(),
+        });
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ServiceResult<AccountRowDto>.Ok((await RowsAsync(null, target.Id, ct)).Single());
+    }
+
+    public async Task<ServiceResult<CreatedAccount>> ResetAsync(Guid actorId, string publicUid, CancellationToken ct = default)
+    {
+        var (target, targetRole, fail) = await ManageableAsync<CreatedAccount>(actorId, publicUid, ct);
+        if (fail is not null)
+            return fail;
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        var temporary = PasswordRules.GenerateTemporary();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Remove + add both rotate the security stamp, so every existing access token dies at its next request.
+        var removed = await users.RemovePasswordAsync(target!);
+        if (!removed.Succeeded)
+            return await FailConflictAsync<CreatedAccount>(tx, ct);
+        var added = await users.AddPasswordAsync(target!, temporary);
+        if (!added.Succeeded)
+            return await FailConflictAsync<CreatedAccount>(tx, ct);
+        target!.MustChangePassword = true;
+        target.TemporaryPasswordExpiresAtUtc = now.Add(TemporaryPasswordLifetime);
+        target.LockoutEnd = null;
+        target.AccessFailedCount = 0;
+        var updated = await users.UpdateAsync(target);
+        if (!updated.Succeeded)
+            return await FailConflictAsync<CreatedAccount>(tx, ct);
+        await auth.RevokeSessionsAsync(target.Id, "ACCOUNT_RESET", now, ct);
+        db.AccountSecurityEvents.Add(new AccountSecurityEvent
+        {
+            UserId = target.Id, ActorUserId = actorId, EventType = "ACCOUNT_RESET", Detail = targetRole, OccurredAtUtc = now,
+        });
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ServiceResult<CreatedAccount>.Ok(new CreatedAccount(target.Id, target.PublicUid, targetRole!, temporary));
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<AccountAuditDto>>> AuditAsync(Guid actorId, CancellationToken ct = default)
+    {
+        var actor = await ActiveActorAsync(actorId);
+        if (actor is null || await RoleOfAsync(actor.Id, ct) != RoleKeys.SuperAdmin)
+            return ServiceResult<IReadOnlyList<AccountAuditDto>>.Fail(ServiceError.Forbidden);
+        // shortcut: newest 300 only; add paging/filters when the history grows.
+        var rows = await (from e in db.AccountSecurityEvents
+                          orderby e.Id descending
+                          select new AccountAuditDto(e.OccurredAtUtc,
+                              db.Users.Where(u => u.Id == e.ActorUserId).Select(u => u.PublicUid).FirstOrDefault(),
+                              db.Users.Where(u => u.Id == e.UserId).Select(u => u.PublicUid).FirstOrDefault(),
+                              e.EventType, e.Detail)).Take(300).ToListAsync(ct);
+        return ServiceResult<IReadOnlyList<AccountAuditDto>>.Ok(rows);
+    }
+
+    /// <summary>
+    /// S06 §06.2: SA manages PHI and SPH accounts (never another SA); an SPH manages the PHIs of its own unit.
+    /// Nobody manages their own account here. Invisible targets → 404, visible but not allowed → 403.
+    /// </summary>
+    private async Task<(ApplicationUser?, string?, ServiceResult<T>?)> ManageableAsync<T>(Guid actorId, string publicUid, CancellationToken ct)
+    {
+        var actor = await ActiveActorAsync(actorId);
+        var target = await FindByPublicUidAsync(publicUid, ct);
+        if (actor is null || target is null)
+            return (null, null, ServiceResult<T>.Fail(ServiceError.NotFound));
+        var actorRole = await RoleOfAsync(actor.Id, ct);
+        var targetRole = await RoleOfAsync(target.Id, ct);
+        if (actorRole == RoleKeys.SuperAdmin)
+            return targetRole is RoleKeys.Phi or RoleKeys.Sphi ? (target, targetRole, null) : (null, null, ServiceResult<T>.Fail(ServiceError.Forbidden));
+        if (actorRole == RoleKeys.Sphi && targetRole == RoleKeys.Phi && actor.OrganizationUnitId is not null && actor.OrganizationUnitId == target.OrganizationUnitId)
+            return (target, targetRole, null);
+        return (null, null, ServiceResult<T>.Fail(ServiceError.NotFound));
+    }
+
+    private Task<string?> RoleOfAsync(Guid userId, CancellationToken ct) =>
+        (from ur in db.UserRoles join r in db.Roles on ur.RoleId equals r.Id where ur.UserId == userId select r.Name).FirstOrDefaultAsync(ct);
+
+    private async Task<IReadOnlyList<AccountRowDto>> RowsAsync(Guid? phisOfUnit, Guid? onlyUser, CancellationToken ct)
+    {
+        var q = from u in db.Users
+                join ur in db.UserRoles on u.Id equals ur.UserId
+                join r in db.Roles on ur.RoleId equals r.Id
+                select new { u, Role = r.Name! };
+        if (phisOfUnit is { } unit)
+            q = q.Where(x => x.Role == RoleKeys.Phi && x.u.OrganizationUnitId == unit);
+        if (onlyUser is { } id)
+            q = q.Where(x => x.u.Id == id);
+        var rows = await q.OrderBy(x => x.u.PublicUid).Select(x => new
+        {
+            x.u.PublicUid, x.u.FullName, x.u.Email, x.Role, x.u.AccountStatus, x.u.MustChangePassword,
+            LastLogin = db.AuthSessions.Where(s => s.UserId == x.u.Id).Max(s => (DateTime?)s.CreatedAtUtc),
+            Unit = db.OrganizationUnits.Where(o => o.Id == x.u.OrganizationUnitId).Select(o => o.Code).FirstOrDefault(),
+        }).AsNoTracking().ToListAsync(ct);
+        return rows.Select(x => new AccountRowDto(x.PublicUid, x.FullName, x.Email, x.Role,
+            x.AccountStatus == AccountStatus.Disabled ? "DISABLED" : x.MustChangePassword ? "PENDING" : "ACTIVE", x.LastLogin, x.Unit)).ToList();
+    }
+
+    private static async Task<ServiceResult<T>> FailConflictAsync<T>(Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx, CancellationToken ct)
+    {
+        await tx.RollbackAsync(ct);
+        return ServiceResult<T>.Fail(ServiceError.Conflict, "The account was changed concurrently. Reload and retry.");
+    }
+
     private async Task<ServiceResult<CreatedAccount>> CreateAccountAsync(
         Guid actorId, string fullName, string? email, string roleKey, Guid? unitId, CancellationToken ct)
     {

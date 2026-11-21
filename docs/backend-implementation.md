@@ -249,6 +249,16 @@ Approvals relayed by Thikal on 2026-11-21 (the exact text is not recorded). The 
   - `shortcut:` rendered synchronously while the mission lock is held; move to a job if reports get large.
   - Missing glyphs (Sinhala/Tamil) render blank instead of failing.
 
+## Accounts, sharing, activity, analytics, notifications (2026-11-21, migration `SharingAndNotifications`)
+- **Accounts** (`AccountService`): `GET /accounts`, `POST /accounts/{uid}/status`, `POST /accounts/{uid}/reset`, `GET /account-audit`, and `POST /auth/password` (`AuthService.ChangeOwnPasswordAsync`). Rules come from S06 §06.2. SPHI disable returns 409 (D22 HELD).
+- **Sharing** (`ShareService`):
+  - `OperationalScope.VisibleMissions` includes current grants; `AccessAsync` returns None / Viewer / Editor / Owner / Supervisor.
+  - `CanEdit` guards: mission/flight load-for-write, upload, extraction, AI create/retry, review submit.
+  - `CanManage` guards: sharing and report generation. Mission/flight transitions stay in `LifecycleRules` (Owner/SPHI).
+  - `SharingTests.Every_write_endpoint_refuses_a_Viewer` enumerates the endpoint data source.
+- **Insights** (`MissionInsightService`): `GET /missions/{code}/analytics` (built from `FlightEvidence`) and `GET /missions/{code}/activity` (allowlist projection, 300 rows; `shortcut:` no paging).
+- **Notifications:** rows are added by `Notifier.Add` in the same unit of work as the change. Read via `GET /notifications`, with mission visibility re-checked, and `POST /notifications/{id}/read`.
+
 ## Known gaps / items for review
 
 - BE-4:

@@ -33,6 +33,8 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
     public DbSet<ReviewDispute> ReviewDisputes => Set<ReviewDispute>();
     public DbSet<ReviewDisputeEvent> ReviewDisputeEvents => Set<ReviewDisputeEvent>();
     public DbSet<InspectionReport> InspectionReports => Set<InspectionReport>();
+    public DbSet<MissionShare> MissionShares => Set<MissionShare>();
+    public DbSet<Notification> Notifications => Set<Notification>();
 
     public const string MissionCodeSequence = "MissionCodeSequence";
 
@@ -307,6 +309,30 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<OrganizationUnit>().WithMany().HasForeignKey(x => x.OrganizationUnitId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // S06 mission grants: at most one CURRENT grant per (mission, PHI); revoked rows stay as history.
+        builder.Entity<MissionShare>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_MissionShares_NoDelete"));
+            e.Property(x => x.Grant).HasConversion<string>().HasMaxLength(10);
+            e.HasIndex(x => new { x.MissionId, x.UserId }).IsUnique().HasFilter("[RevokedAtUtc] IS NULL");
+            e.HasIndex(x => new { x.UserId, x.RevokedAtUtc });
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.GrantedByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.RevokedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // D49 in-app notifications, one row per recipient.
+        builder.Entity<Notification>(e =>
+        {
+            e.Property(x => x.Category).HasMaxLength(20);
+            e.Property(x => x.Text).HasMaxLength(300);
+            e.Property(x => x.Link).HasMaxLength(200);
+            e.HasIndex(x => new { x.RecipientUserId, x.CreatedAtUtc });
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.RecipientUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

@@ -10,6 +10,7 @@ namespace AeroGuard.Api.Controllers;
 public record CreateSphiRequest(string? FullName, string? Email, string? OrganizationUnitCode);
 public record CreatePhiRequest(string? FullName, string? Email);
 public record PromoteRequest(string? Reason);
+public record AccountStatusRequest(string? Status, string? Reason);
 
 [ApiController]
 [Route("api/v1/accounts")]
@@ -30,6 +31,40 @@ public class AccountsController(IAccountService accounts) : ControllerBase
     {
         var result = await accounts.CreatePhiAsync(User.GetUserId(), new CreatePhiCommand(request.FullName ?? "", request.Email), ct);
         return Created(result);
+    }
+
+    [HttpGet]
+    [Authorize(Roles = $"{RoleKeys.SuperAdmin},{RoleKeys.Sphi}")]
+    public async Task<IActionResult> List(CancellationToken ct)
+    {
+        var result = await accounts.ListAsync(User.GetUserId(), ct);
+        return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
+    }
+
+    [HttpPost("{publicUid}/status")]
+    [Authorize(Roles = $"{RoleKeys.SuperAdmin},{RoleKeys.Sphi}")]
+    public async Task<IActionResult> SetStatus(string publicUid, AccountStatusRequest request, CancellationToken ct)
+    {
+        var result = await accounts.SetStatusAsync(User.GetUserId(), publicUid, request.Status, request.Reason, ct);
+        return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
+    }
+
+    /// <summary>The temporary password appears in this response only (D57).</summary>
+    [HttpPost("{publicUid}/reset")]
+    [Authorize(Roles = $"{RoleKeys.SuperAdmin},{RoleKeys.Sphi}")]
+    public async Task<IActionResult> Reset(string publicUid, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var result = await accounts.ResetAsync(User.GetUserId(), publicUid, ct);
+        return result.Succeeded ? Ok(new { result.Value!.PublicUid, result.Value.RoleKey, result.Value.TemporaryPassword }) : ApiProblems.From(result);
+    }
+
+    [HttpGet("/api/v1/account-audit")]
+    [Authorize(Roles = RoleKeys.SuperAdmin)]
+    public async Task<IActionResult> Audit(CancellationToken ct)
+    {
+        var result = await accounts.AuditAsync(User.GetUserId(), ct);
+        return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
     }
 
     [HttpPost("{publicUid}/promote-to-sphi")]

@@ -33,6 +33,8 @@ public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, 
                             select new { Flight = f, Mission = m }).AsNoTracking().SingleOrDefaultAsync(ct);
         if (target is null)
             return Fail<Created<MediaDto>>(ServiceError.NotFound);
+        if (!OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, target.Mission.Id, ct)))
+            return Fail<Created<MediaDto>>(ServiceError.Forbidden); // Viewer
         if (target.Mission.State != MissionState.Active || !UploadableFlightStates.Contains(target.Flight.State))
             return Fail<Created<MediaDto>>(ServiceError.InvalidState,
                 "Uploads are accepted only for an Active mission and a flight that is not yet Reviewed or Completed.");
@@ -214,6 +216,9 @@ public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, 
         var asset = await VisibleMedia(actor).AsNoTracking().SingleOrDefaultAsync(a => a.Id == mediaId, ct);
         if (asset is null)
             return Fail<MediaDto>(ServiceError.NotFound);
+        var missionId = await db.Flights.Where(f => f.Id == asset.FlightId).Select(f => f.MissionId).SingleAsync(ct);
+        if (!OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, missionId, ct)))
+            return Fail<MediaDto>(ServiceError.Forbidden); // Viewer
         if (asset.Kind != MediaKind.Video)
             return Fail<MediaDto>(ServiceError.InvalidState, "Frame extraction applies to videos only.");
         if (asset.ProcessingState == MediaProcessingState.Completed)

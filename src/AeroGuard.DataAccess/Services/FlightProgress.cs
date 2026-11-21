@@ -26,7 +26,7 @@ IF @r < 0 THROW 50001, 'flight-progress lock not granted', 1;", ct);
 
             var flight = await (from f in db.Flights join m in db.Missions on f.MissionId equals m.Id
                                 where f.Id == flightId
-                                select new { f.State, f.MissionId, m.OrganizationUnitId }).AsNoTracking().SingleOrDefaultAsync(ct);
+                                select new { f.State, f.MissionId, f.Code, MissionCode = m.Code, m.OrganizationUnitId, Owner = m.CreatedByUserId }).AsNoTracking().SingleOrDefaultAsync(ct);
             if (flight is null || flight.State == FlightState.Completed)
                 return;
             var ev = (await FlightEvidence.LoadAsync(db, [flightId], ct))[flightId];
@@ -46,6 +46,9 @@ IF @r < 0 THROW 50001, 'flight-progress lock not granted', 1;", ct);
                 Action = "FLIGHT_STATE_DERIVED", ActorUserId = actorId, Detail = $"{flight.State}->{target}", OccurredAtUtc = now,
             };
             db.OperationalAuditEvents.Add(audit);
+            if (target == FlightState.Reviewed)
+                Notifier.Add(db, [flight.Owner], "FLIGHT", $"Flight {flight.Code} is fully reviewed and can be marked completed.",
+                    $"/missions/{flight.MissionCode}/flights", flight.MissionId, now);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
         }
@@ -53,7 +56,7 @@ IF @r < 0 THROW 50001, 'flight-progress lock not granted', 1;", ct);
         {
             // The triggering change is already committed; a stale state is corrected by the next trigger.
             if (audit is not null)
-                db.Entry(audit).State = EntityState.Detached;
+                db.ChangeTracker.Entries().Where(e => e.State == EntityState.Added).ToList().ForEach(e => e.State = EntityState.Detached);
             log.LogError(ex, "Flight state recalculation failed for flight {FlightId}", flightId);
         }
     }

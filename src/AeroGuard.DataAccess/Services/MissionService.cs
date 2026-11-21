@@ -370,7 +370,12 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         if (actor is null)
             return (null, null, ServiceResult<MissionDto>.Fail(ServiceError.Forbidden));
         var mission = OperationalCodes.IsMissionCode(code) ? await Visible(actor).SingleOrDefaultAsync(m => m.Code == code, ct) : null;
-        return mission is null ? (actor, null, ServiceResult<MissionDto>.Fail(ServiceError.NotFound)) : (actor, mission, null);
+        if (mission is null)
+            return (actor, null, ServiceResult<MissionDto>.Fail(ServiceError.NotFound));
+        // S06: a Viewer reads only. Editor writes; state changes stay Owner/SPHI through LifecycleRules.
+        return OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, mission.Id, ct))
+            ? (actor, mission, null)
+            : (actor, null, ServiceResult<MissionDto>.Fail(ServiceError.Forbidden));
     }
 
     private async Task<(Actor?, Flight?, Mission?, ServiceResult<FlightDto>?)> LoadFlightForWriteAsync(Guid actorId, string code, CancellationToken ct)
@@ -382,6 +387,8 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         if (flight is null)
             return (actor, null, null, ServiceResult<FlightDto>.Fail(ServiceError.NotFound));
         var mission = await db.Missions.SingleAsync(m => m.Id == flight.MissionId, ct);
+        if (!OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, mission.Id, ct)))
+            return (actor, null, null, ServiceResult<FlightDto>.Fail(ServiceError.Forbidden));
         return (actor, flight, mission, null);
     }
 
@@ -403,10 +410,13 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
                               m.Id, m.Code, m.Name, m.LocationName, m.MissionDate, m.Notes, m.State, UnitCode = o.Code,
                               Creator = u.PublicUid, m.CreatedByUserId, m.CreatedAtUtc, m.UpdatedAtUtc, m.StateChangedAtUtc,
                               FlightCount = db.Flights.Count(f => f.MissionId == m.Id), m.RowVersion,
+                              Grant = db.MissionShares.Where(s => s.MissionId == m.Id && s.UserId == actor.Id && s.RevokedAtUtc == null)
+                                  .Select(s => (ShareGrant?)s.Grant).FirstOrDefault(),
                           }).AsNoTracking().ToListAsync(ct);
         return rows.Select(r => new MissionDto(r.Code, r.Name, r.LocationName, r.MissionDate, r.Notes, r.State.ToString(), r.UnitCode,
             r.Creator, r.CreatedByUserId == actor.Id, r.CreatedAtUtc, r.UpdatedAtUtc, r.StateChangedAtUtc, r.FlightCount,
-            Version(r.RowVersion))).ToList();
+            Version(r.RowVersion),
+            actor.IsSphi ? "SUPERVISOR" : r.CreatedByUserId == actor.Id ? "OWNER" : r.Grant == ShareGrant.Editor ? "EDITOR" : "VIEWER")).ToList();
     }
 
     private async Task<FlightDto?> GetFlightDtoAsync(Actor actor, Guid id, CancellationToken ct) =>

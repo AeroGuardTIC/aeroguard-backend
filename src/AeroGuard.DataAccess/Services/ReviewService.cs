@@ -1,6 +1,7 @@
 using AeroGuard.Business.Common;
 using AeroGuard.Business.Review;
 using AeroGuard.DataAccess.Data;
+using AeroGuard.Models.Constants;
 using AeroGuard.Models.Entities;
 using AeroGuard.Models.Enums;
 using Microsoft.Data.SqlClient;
@@ -37,6 +38,8 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
         var target = await FindDetectionAsync(actor, detectionId, ct);
         if (target is null)
             return ServiceResult<DetectionReviewsDto>.Fail(ServiceError.NotFound);
+        if (!OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, target.Mission.Id, ct)))
+            return ServiceResult<DetectionReviewsDto>.Fail(ServiceError.Forbidden); // Viewer (S06 §06.5)
         var verdict = ReviewRules.Parse(request.Verdict);
         var error = ReviewRules.Validate(verdict, request.Comment, request.ExpectedVersion);
         if (error is not null)
@@ -76,6 +79,7 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
                 db.ReviewDisputes.Add(dispute);
                 AddEvent(dispute.Id, ReviewDisputeAction.Opened, null, null, actor.Id, now);
                 Audit(target.Mission, target.FlightId, "REVIEW_DISPUTE_OPENED", actor.Id, $"{dispute.Id} detection={detectionId}", now);
+                await NotifySphisAsync(target, actor.Id, "Reviewers disagree on an AI finding", now, ct);
             }
             else if (dispute.State == ReviewDisputeState.Resolved)
             {
@@ -85,6 +89,7 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
                 dispute.UpdatedAtUtc = now;
                 AddEvent(dispute.Id, ReviewDisputeAction.Reopened, null, null, actor.Id, now);
                 Audit(target.Mission, target.FlightId, "REVIEW_DISPUTE_REOPENED", actor.Id, $"{dispute.Id} detection={detectionId}", now);
+                await NotifySphisAsync(target, actor.Id, "A resolved review dispute was reopened", now, ct);
             }
             // An agreement does not close an open dispute; only an SPHI resolution does (S09 §09.7).
         }
@@ -173,6 +178,12 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
             Action = "REVIEW_DISPUTE_RESOLVED", ActorUserId = actor.Id, OccurredAtUtc = now,
             Detail = $"{dispute.Id} effective={ReviewRules.Wire(verdict.Value)}",
         });
+        // The reviewers of the detection and the mission owner learn the outcome (D49 in-app).
+        var info = await (from f in db.Flights join m in db.Missions on f.MissionId equals m.Id
+                          where f.Id == dispute.FlightId select new { f.Code, m.CreatedByUserId }).SingleAsync(ct);
+        var reviewers = await db.DetectionReviews.Where(r => r.DetectionId == dispute.DetectionId).Select(r => r.ReviewerUserId).Distinct().ToListAsync(ct);
+        Notifier.Add(db, reviewers.Append(info.CreatedByUserId).Where(u => u != actor.Id), "REVIEW",
+            $"An SPHI resolved the review dispute on flight {info.Code}: {ReviewRules.Wire(verdict.Value)}.", $"/flights/{info.Code}/review", dispute.MissionId, now);
         try
         {
             await db.SaveChangesAsync(ct);
@@ -189,6 +200,20 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
     // ---- helpers ----
 
     private sealed record DetectionTarget(Mission Mission, Guid FlightId);
+
+    /// <summary>Every active SPHI of the mission's unit except the actor: they own the dispute queue (Work Center).</summary>
+    private async Task NotifySphisAsync(DetectionTarget target, Guid actorId, string what, DateTime now, CancellationToken ct)
+    {
+        var flightCode = await db.Flights.Where(f => f.Id == target.FlightId).Select(f => f.Code).SingleAsync(ct);
+        var sphis = await (from u in db.Users
+                           join ur in db.UserRoles on u.Id equals ur.UserId
+                           join r in db.Roles on ur.RoleId equals r.Id
+                           where r.Name == RoleKeys.Sphi && u.AccountStatus == AccountStatus.Active
+                                 && u.OrganizationUnitId == target.Mission.OrganizationUnitId && u.Id != actorId
+                           select u.Id).ToListAsync(ct);
+        Notifier.Add(db, sphis, "REVIEW", $"{what} on flight {flightCode} (mission {target.Mission.Code}). Resolve it in the Work Center.",
+            "/sphi/work-center", target.Mission.Id, now);
+    }
     private sealed record LatestVerdict(long DetectionId, Guid ReviewerUserId, DetectionVerdict Verdict);
 
     private async Task<DetectionTarget?> FindDetectionAsync(OperationalActor actor, long detectionId, CancellationToken ct) =>

@@ -18,3 +18,10 @@ public enum FlightState
     Reviewed = 4,
     Completed = 5,
 }
+
+/// <summary>S06 mission grant: Viewer reads; Editor also edits, uploads, runs AI and reviews (never shares or changes state).</summary>
+public enum ShareGrant
+{
+    Viewer = 1,
+    Editor = 2,
+}

@@ -28,6 +28,9 @@ public interface IAuthService
     /// <summary>Replaces the temporary password and records the Gmail address from inside the restricted session, then opens a normal session.</summary>
     Task<ServiceResult<AuthTokens>> ChangeTemporaryPasswordAsync(Guid userId, string temporaryPassword, string newPassword, string gmail, CancellationToken ct = default);
 
+    /// <summary>Profile &amp; Security: a normal account changes its own password (D56 rules), other sessions end, a new one opens.</summary>
+    Task<ServiceResult<AuthTokens>> ChangeOwnPasswordAsync(Guid userId, string currentPassword, string newPassword, CancellationToken ct = default);
+
     Task<ServiceResult<UserProfile>> GetProfileAsync(Guid userId, CancellationToken ct = default);
 
     /// <summary>Per-request check (D48): session live, user active, security stamp unchanged.</summary>

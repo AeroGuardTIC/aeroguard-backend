@@ -13,6 +13,12 @@ public record CreatedAccount(Guid Id, string PublicUid, string RoleKey, string T
 
 public record AccountSummary(string PublicUid, string FullName, string RoleKey, string AccountStatus, string? OrganizationUnitCode);
 
+/// <summary>Account-only directory row (S06 §06.2). Status PENDING = active but the temporary password is not yet replaced.</summary>
+public record AccountRowDto(string Uid, string Name, string? Email, string RoleKey, string Status, DateTime? LastLoginUtc, string? Unit);
+
+/// <summary>Account-security audit row for Super Admin. Detail is already redacted at write time (never a secret).</summary>
+public record AccountAuditDto(DateTime OccurredAtUtc, string? ActorUid, string? TargetUid, string EventType, string? Detail);
+
 public interface IAccountService
 {
     /// <summary>SUPER_ADMIN only.</summary>
@@ -25,4 +31,16 @@ public interface IAccountService
     Task<ServiceResult<AccountSummary>> PromoteToSphiAsync(Guid actorId, PromoteCommand command, CancellationToken ct = default);
 
     Task<ServiceResult<AccountSummary>> GetAsync(Guid actorId, string publicUid, CancellationToken ct = default);
+
+    /// <summary>SUPER_ADMIN: every account. SPH: the PHIs of its own unit. PHI: forbidden.</summary>
+    Task<ServiceResult<IReadOnlyList<AccountRowDto>>> ListAsync(Guid actorId, CancellationToken ct = default);
+
+    /// <summary>S06 D21/D22: SA for PHI/SPH (SPH disable HELD), SPH for its unit's PHIs. Disabling revokes every session.</summary>
+    Task<ServiceResult<AccountRowDto>> SetStatusAsync(Guid actorId, string publicUid, string? status, string? reason, CancellationToken ct = default);
+
+    /// <summary>New one-time temporary password (shown once), sessions revoked, password-change popup on next sign-in.</summary>
+    Task<ServiceResult<CreatedAccount>> ResetAsync(Guid actorId, string publicUid, CancellationToken ct = default);
+
+    /// <summary>SUPER_ADMIN only: account-security events, newest first. Never operational mission data.</summary>
+    Task<ServiceResult<IReadOnlyList<AccountAuditDto>>> AuditAsync(Guid actorId, CancellationToken ct = default);
 }

@@ -166,8 +166,13 @@ SELECT Id, DeliveryCount FROM @claimed;").ToListAsync(ct);
     private async Task RecalculateIfJobDoneAsync(Work work, CancellationToken ct)
     {
         var state = await db.AiJobs.Where(j => j.Id == work.Job.Id).Select(j => j.State).SingleAsync(ct);
-        if (state is not (AnalysisJobState.Queued or AnalysisJobState.Processing))
-            await progress.RecalculateAsync(work.Job.FlightId, work.Attempt.RequestedByUserId, ct);
+        if (state is AnalysisJobState.Queued or AnalysisJobState.Processing)
+            return;
+        var flightCode = await db.Flights.Where(f => f.Id == work.Job.FlightId).Select(f => f.Code).SingleAsync(ct);
+        Notifier.Add(db, [work.Job.RequestedByUserId], "AI", $"AI analysis {state.ToString().ToLowerInvariant()} for flight {flightCode} ({work.Job.ItemCount} item(s)).",
+            $"/flights/{flightCode}/analysis", work.Job.MissionId, clock.GetUtcNow().UtcDateTime);
+        await db.SaveChangesAsync(ct);
+        await progress.RecalculateAsync(work.Job.FlightId, work.Attempt.RequestedByUserId, ct);
     }
 
     // Processing is a system action on behalf of the requester (same convention as frame extraction).

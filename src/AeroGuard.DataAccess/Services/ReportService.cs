@@ -21,11 +21,12 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
 {
     public async Task<ServiceResult<ReportReadinessDto>> ReadinessAsync(Guid actorId, string missionCode, CancellationToken ct = default)
     {
-        var (_, mission, fail) = await LoadAsync<ReportReadinessDto>(actorId, missionCode, ct);
+        var (actor, mission, fail) = await LoadAsync<ReportReadinessDto>(actorId, missionCode, ct);
         if (fail is not null)
             return fail;
         var (_, counts, blockers, disclosures) = await EvaluateAsync(mission!, ct);
-        return ServiceResult<ReportReadinessDto>.Ok(Readiness(mission!, counts, blockers, disclosures));
+        var mayGenerate = OperationalScope.CanManage(await OperationalScope.AccessAsync(db, actor!, mission!.Id, ct));
+        return ServiceResult<ReportReadinessDto>.Ok(Readiness(mission, counts, blockers, disclosures, mayGenerate));
     }
 
     public async Task<ServiceResult<IReadOnlyList<ReportDto>>> ListAsync(Guid actorId, string missionCode, CancellationToken ct = default)
@@ -44,6 +45,9 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
         var (actor, mission, fail) = await LoadAsync<ReportDto>(actorId, missionCode, ct);
         if (fail is not null)
             return fail;
+        // S06 §06.6 / RPT-G06: Editor Inspection generation is default-deny; Viewers only read.
+        if (!OperationalScope.CanManage(await OperationalScope.AccessAsync(db, actor!, mission!.Id, ct)))
+            return ServiceResult<ReportDto>.Fail(ServiceError.Forbidden);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // Same mission lock as flight creation/transitions: serializes version numbers and flight completion.
@@ -88,6 +92,8 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
                 OrganizationUnitId = mission.OrganizationUnitId, MissionId = mission.Id, Action = "INSPECTION_REPORT_GENERATED",
                 ActorUserId = actor.Id, OccurredAtUtc = now, Detail = $"{code} {k.Value.ToString().ToUpperInvariant()} sha256={Convert.ToHexString(sha).ToLowerInvariant()}",
             });
+            if (mission.CreatedByUserId != actor.Id)
+                Notifier.Add(db, [mission.CreatedByUserId], "REPORT", $"Inspection {k.Value.ToString().ToUpperInvariant()} {code} was generated for your mission.", "/reports", mission.Id, now);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
         }
@@ -172,9 +178,10 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
             sources.Count(s => s.Provenance == InferenceProvenance.Mock));
     }
 
-    private static ReportReadinessDto Readiness(Mission m, ReadinessCounts c, IReadOnlyList<ReadinessItem> blockers, IReadOnlyList<ReadinessItem> disclosures)
+    private static ReportReadinessDto Readiness(Mission m, ReadinessCounts c, IReadOnlyList<ReadinessItem> blockers, IReadOnlyList<ReadinessItem> disclosures, bool mayGenerate)
     {
-        var can = ReportReadiness.MissionAllowsGeneration(m.State);
+        // Source readiness and the actor's right are separate (S10 §10.4); both must hold for an enabled button.
+        var can = mayGenerate && ReportReadiness.MissionAllowsGeneration(m.State);
         return new ReportReadinessDto(m.Code, m.State.ToString(), can, can, can && blockers.Count == 0, blockers, disclosures, c);
     }
 

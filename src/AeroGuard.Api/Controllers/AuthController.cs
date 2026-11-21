@@ -77,6 +77,16 @@ public class AuthController(IAuthService auth) : ControllerBase
         return Issue(result);
     }
 
+    /// <summary>Profile &amp; Security password change for a normal (non-temporary) session.</summary>
+    [HttpPost("password")]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    public async Task<IActionResult> ChangeOwnPassword(ChangePasswordRequest request, CancellationToken ct)
+    {
+        NoStore();
+        var result = await auth.ChangeOwnPasswordAsync(User.GetUserId(), request.CurrentPassword ?? "", request.NewPassword ?? "", ct);
+        return Issue(result);
+    }
+
     [HttpGet("me")]
     public async Task<IActionResult> Me(CancellationToken ct)
     {
