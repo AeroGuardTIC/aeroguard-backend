@@ -170,7 +170,7 @@ Abi approved the video focus; Thikal relayed this on 2026-11-19 and the exact te
   - The stream re-checks that the session is active (logout ends playback at once) and that the user can see the media.
   - shortcut: the default key ring lives in the user profile. Persist keys to shared storage before running more than one API instance.
 - **FastApi adapter** (`DataAccess/Integrations/FastApiInferenceAdapter.cs`): follows the PROPOSED contract in `../../docs/proposals/fastapi-inference-request-for-kayal-2026-11-19.md`.
-  - Request: multipart `image` + `requestId` to `InferPath` (default `/v1/infer`), with the key in `ApiKeyHeader` (default `X-Api-Key`).
+  - Request: multipart `image` + `requestId` to `InferPath` (default `/v1/infer`), with `Authorization: Bearer <ApiKey>` (Kayal's choice, 2026-11-20). `ApiKeyHeader`/`ApiKeyScheme` can switch it to a raw key in a custom header.
   - 429/502/503/504 and network errors are transient and redelivered. Other non-2xx responses, malformed JSON, a missing `detections` array or a foreign `requestId` fail the attempt.
   - Box validation stays in the worker.
   - When Kayal confirms or changes the contract, only the wire records and mapping in that file change.

@@ -109,13 +109,16 @@ public class AiInferenceOptions
 }
 
 /// <summary>
-/// Kayal's FastAPI YOLO11 service. The wire contract is PROPOSED (docs/proposals/fastapi-inference-request-for-kayal-2026-11-19.md);
-/// adjust FastApiInferenceAdapter's mapping once Kayal confirms it.
+/// Kayal's FastAPI YOLO11 service. Contract: docs/proposals/fastapi-inference-request-for-kayal-2026-11-19.md, accepted by
+/// Kayal as a proposed technical response (2026-11-20, not frozen; Abi approves final settings).
 /// </summary>
 public class FastApiInferenceOptions
 {
     public string BaseUrl { get; set; } = string.Empty;
     public string ApiKey { get; set; } = string.Empty;
-    public string ApiKeyHeader { get; set; } = "X-Api-Key";
+    /// <summary>Kayal proposed a Bearer API key: <c>Authorization: Bearer &lt;key&gt;</c>.</summary>
+    public string ApiKeyHeader { get; set; } = "Authorization";
+    /// <summary>Prefix before the key; empty sends the raw key (for a custom header such as X-Api-Key).</summary>
+    public string ApiKeyScheme { get; set; } = "Bearer";
     public string InferPath { get; set; } = "/v1/infer";
 }

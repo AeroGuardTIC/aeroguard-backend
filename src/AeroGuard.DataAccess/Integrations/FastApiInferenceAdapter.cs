@@ -30,7 +30,8 @@ public sealed class FastApiInferenceAdapter(HttpClient http, FastApiInferenceOpt
         form.Add(new StringContent(request.AnalysisAttemptId.ToString()), "requestId");
 
         using var message = new HttpRequestMessage(HttpMethod.Post, options.InferPath) { Content = form };
-        message.Headers.TryAddWithoutValidation(options.ApiKeyHeader, options.ApiKey);
+        var credential = string.IsNullOrWhiteSpace(options.ApiKeyScheme) ? options.ApiKey : $"{options.ApiKeyScheme.Trim()} {options.ApiKey}";
+        message.Headers.TryAddWithoutValidation(options.ApiKeyHeader, credential);
 
         HttpResponseMessage response;
         try

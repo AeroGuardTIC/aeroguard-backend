@@ -140,9 +140,20 @@ public class FastApiInferenceAdapterTests
         var d = Assert.Single(result.Detections);
         Assert.Equal((0, 2, "standing_water", 0.81, 1.5, 2.0, 30.0, 40.25), (d.LocalIndex, d.ClassId, d.ClassName, d.Confidence, d.XMin, d.YMin, d.XMax, d.YMax));
         Assert.Equal("/v1/infer", handler.Last!.RequestUri!.AbsolutePath);
-        Assert.Equal("test-key", handler.Last.Headers.GetValues("X-Api-Key").Single());
+        Assert.Equal("Bearer test-key", handler.Last.Headers.GetValues("Authorization").Single()); // Kayal: Bearer API key
         Assert.Contains("name=image", handler.Body);
         Assert.Contains(request.AnalysisAttemptId.ToString(), handler.Body);
+    }
+
+    [Fact]
+    public async Task A_custom_header_without_a_scheme_sends_the_raw_key()
+    {
+        var handler = new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{ "detections": [] }""", Encoding.UTF8, "application/json") }));
+        var adapter = new FastApiInferenceAdapter(new HttpClient(handler) { BaseAddress = new Uri("http://ai.test") },
+            new FastApiInferenceOptions { BaseUrl = "http://ai.test", ApiKey = "k1", ApiKeyHeader = "X-Api-Key", ApiKeyScheme = "" });
+        await adapter.InferAsync(Request(), CancellationToken.None);
+        Assert.Equal("k1", handler.Last!.Headers.GetValues("X-Api-Key").Single());
+        Assert.False(handler.Last.Headers.Contains("Authorization"));
     }
 
     [Fact]

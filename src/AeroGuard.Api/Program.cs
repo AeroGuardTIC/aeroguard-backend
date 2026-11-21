@@ -129,6 +129,7 @@ if (args.Contains("--seed"))
     return;
 }
 
+app.UseSecurityHeaders(); // first, so error, 401 and health responses carry the headers too
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 
