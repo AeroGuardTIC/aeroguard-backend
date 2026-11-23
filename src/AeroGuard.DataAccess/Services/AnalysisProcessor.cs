@@ -98,7 +98,9 @@ SELECT Id, DeliveryCount FROM @claimed;").ToListAsync(ct);
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             log.LogWarning(ex, "Inference failed for attempt {AttemptId}", work.Attempt.Id);
-            return await FailAsync(work, claim, AnalysisAttemptState.Failed, "INFERENCE_FAILED", $"Engine error ({ex.GetType().Name}).", ct);
+            // Only the adapter's permanent errors are written to be stored; any other message may hold paths or secrets.
+            var detail = ex is PermanentInferenceException ? ex.Message : $"Engine error ({ex.GetType().Name}).";
+            return await FailAsync(work, claim, AnalysisAttemptState.Failed, "INFERENCE_FAILED", detail, ct);
         }
 
         var invalid = AnalysisRules.Validate(result, width, height, _opt.MaxDetectionsPerImage);

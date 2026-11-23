@@ -49,7 +49,7 @@ public sealed class FastApiInferenceAdapter(HttpClient http, FastApiInferenceOpt
                 or HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout)
                 throw new TransientInferenceException($"AI service busy ({(int)response.StatusCode}).");
             if (!response.IsSuccessStatusCode)
-                throw new InvalidOperationException($"AI service refused the image ({(int)response.StatusCode}{await ErrorCodeAsync(response, ct)}).");
+                throw new PermanentInferenceException($"AI service refused the image ({(int)response.StatusCode}{await ErrorCodeAsync(response, ct)}).");
 
             WireResponse? body;
             try
@@ -58,15 +58,15 @@ public sealed class FastApiInferenceAdapter(HttpClient http, FastApiInferenceOpt
             }
             catch (JsonException)
             {
-                throw new InvalidOperationException("AI service returned malformed JSON.");
+                throw new PermanentInferenceException("AI service returned malformed JSON.");
             }
             if (body?.Detections is null)
-                throw new InvalidOperationException("AI service response has no detections array.");
+                throw new PermanentInferenceException("AI service response has no detections array.");
             if (body.RequestId is { } echoed && echoed != request.AnalysisAttemptId.ToString())
-                throw new InvalidOperationException("AI service answered a different requestId.");
+                throw new PermanentInferenceException("AI service answered a different requestId.");
             // Boxes must be in the stored file's pixel grid; a different size means the engine rotated or resized.
             if (body.Image is { } size && (size.Width != request.ImageWidth || size.Height != request.ImageHeight))
-                throw new InvalidOperationException(
+                throw new PermanentInferenceException(
                     $"AI service measured {size.Width}x{size.Height}, stored file is {request.ImageWidth}x{request.ImageHeight} (EXIF rotation or resize applied).");
 
             var detections = body.Detections.Select(d => new InferenceDetection(
