@@ -168,10 +168,13 @@ public class MissionFlightTests(AeroGuardApiFactory factory) : IClassFixture<Aer
 
         await factory.SetFlightStateAsync(flight.Code, FlightState.Reviewed);
         flight = (await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/flights/{flight.Code}")).Content.ReadFromJsonAsync<FlightDto>())!;
+        // A stored Reviewed without reviewed evidence is refused: completion re-checks the evidence itself.
+        // (Completion with real evidence: FlightProgressTests.)
         var completeFlight = await SendAsync(owner, HttpMethod.Post, $"/api/v1/flights/{flight.Code}/transitions",
             new { targetState = "Completed", expectedVersion = flight.Version });
-        Assert.Equal(HttpStatusCode.OK, completeFlight.StatusCode);
-        flight = (await completeFlight.Content.ReadFromJsonAsync<FlightDto>())!;
+        Assert.Equal("INVALID_STATE", await AuthEndpointTests.CodeAsync(completeFlight));
+        await factory.SetFlightStateAsync(flight.Code, FlightState.Completed);
+        flight = (await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/flights/{flight.Code}")).Content.ReadFromJsonAsync<FlightDto>())!;
 
         mission = await TransitionAsync(owner, await GetMissionAsync(owner, mission.Code), "Completed");
 
@@ -190,10 +193,11 @@ public class MissionFlightTests(AeroGuardApiFactory factory) : IClassFixture<Aer
             new { targetState = "Reviewed", reason = "recheck", expectedVersion = flight.Version });
         Assert.Equal(HttpStatusCode.OK, reopened.StatusCode);
         flight = (await reopened.Content.ReadFromJsonAsync<FlightDto>())!;
+        // The reopened state is re-derived from evidence (OPS-G19); this flight has none, so it is Planned again.
+        Assert.Equal("Planned", flight.State);
+        await factory.SetFlightStateAsync(flight.Code, FlightState.Completed);
 
         // Archive is a SPHI decision; owner cannot execute it.
-        await SendAsync(owner, HttpMethod.Post, $"/api/v1/flights/{flight.Code}/transitions",
-            new { targetState = "Completed", expectedVersion = flight.Version });
         mission = await TransitionAsync(owner, await GetMissionAsync(owner, mission.Code), "Completed");
         await TransitionAsync(owner, mission, "Archived", reason: "done", expected: HttpStatusCode.Forbidden);
         mission = await TransitionAsync(sphi, mission, "Archived", reason: "Mission closed by supervisor");

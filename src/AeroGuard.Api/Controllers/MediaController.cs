@@ -13,6 +13,8 @@ using Microsoft.Net.Http.Headers;
 
 namespace AeroGuard.Api.Controllers;
 
+public record PlaybackUrlDto(string Url, DateTime ExpiresAtUtc);
+
 /// <summary>Post-flight media intake and protected media/frame reads (SPH and PHI only).</summary>
 [ApiController]
 [Authorize(Roles = $"{RoleKeys.Sphi},{RoleKeys.Phi}")]
@@ -68,6 +70,31 @@ public class MediaController(IMediaService media, IOptions<MediaOptions> options
     [HttpGet("api/v1/media/{id:guid}/content")]
     public async Task<IActionResult> Content(Guid id, CancellationToken ct) =>
         Stream(await media.OpenContentAsync(User.GetUserId(), id, ct));
+
+    /// <summary>Short-lived URL for a &lt;video&gt;/&lt;img&gt; element, which cannot send the Bearer header.</summary>
+    [HttpPost("api/v1/media/{id:guid}/playback-url")]
+    public async Task<IActionResult> PlaybackUrl(Guid id, [FromServices] PlaybackTokens tokens, CancellationToken ct)
+    {
+        var visible = await media.GetAsync(User.GetUserId(), id, ct);
+        if (!visible.Succeeded)
+            return ApiProblems.From(visible);
+        if (!Guid.TryParse(User.FindFirst(AeroGuardClaims.Session)?.Value, out var sessionId))
+            return Unauthorized();
+        var (token, expires) = tokens.Issue(id, User.GetUserId(), sessionId);
+        return Ok(new PlaybackUrlDto($"/api/v1/media/{id}/stream?token={Uri.EscapeDataString(token)}", expires));
+    }
+
+    /// <summary>Range-capable media stream authorized by a playback token instead of the Bearer header.</summary>
+    [AllowAnonymous]
+    [HttpGet("api/v1/media/{id:guid}/stream")]
+    public async Task<IActionResult> StreamWithToken(Guid id, [FromQuery] string? token, [FromServices] PlaybackTokens tokens,
+        [FromServices] AeroGuard.Business.Auth.IAuthService auth, CancellationToken ct)
+    {
+        var holder = tokens.Validate(token, id);
+        if (holder is null || !await auth.IsSessionActiveAsync(holder.Value.UserId, holder.Value.SessionId, ct))
+            return ApiProblems.From(ServiceResult<MediaContent>.Fail(ServiceError.NotFound));
+        return Stream(await media.OpenContentAsync(holder.Value.UserId, id, ct));
+    }
 
     [HttpGet("api/v1/media/{id:guid}/frames")]
     public async Task<IActionResult> Frames(Guid id, CancellationToken ct)

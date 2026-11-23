@@ -19,7 +19,7 @@ namespace AeroGuard.DataAccess.Services;
 /// PHI = own missions in current unit, SPH = missions of own unit, SUPER_ADMIN = none.
 /// Invisible targets → NotFound (404); visible but not allowed → Forbidden (403).
 /// </summary>
-public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) : IMissionService
+public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, FlightProgress progress) : IMissionService
 {
     private static readonly DateOnly MinMissionDate = new(2020, 1, 1);
     private static readonly int[] AllowedPageSizes = [20, 50, 100];
@@ -335,6 +335,10 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) :
         var parentState = await db.Missions.AsNoTracking().Where(m => m.Id == mission.Id).Select(m => m.State).SingleAsync(ct);
         if (LifecycleRules.Flight(flight.State, target, isOwner, actor.IsSphi, hasReason, parentState) != TransitionDecision.Allowed)
             return await RollbackAsync<FlightDto>(tx, ServiceError.InvalidState, "The parent mission must be Active.", ct);
+        // Completion checklist: the evidence itself, not only the stored (derived) state, must be fully reviewed now.
+        if (target == FlightState.Completed && !(await FlightEvidence.LoadAsync(db, [flight.Id], ct))[flight.Id].AllReviewed)
+            return await RollbackAsync<FlightDto>(tx, ServiceError.InvalidState,
+                "Not every AI finding of this flight has a definite human review (or a dispute is open). Reload the flight.", ct);
 
         var now = Now();
         var from = flight.State;
@@ -343,7 +347,12 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) :
         flight.StateChangedAtUtc = now;
         flight.UpdatedAtUtc = now;
         Audit(mission, flight.Id, "FLIGHT_STATE_CHANGED", actor.Id, Detail(from, target, c.Reason), now);
-        return await SaveVersionedAsync(flight, () => GetFlightDtoAsync(actor, flight.Id, ct), ct, tx);
+        var saved = await SaveVersionedAsync(flight, () => GetFlightDtoAsync(actor, flight.Id, ct), ct, tx);
+        if (!saved.Succeeded || target == FlightState.Completed)
+            return saved;
+        // D61 reopen: a review or dispute recorded while the flight was Completed must count again.
+        await progress.RecalculateAsync(flight.Id, actor.Id, ct);
+        return ServiceResult<FlightDto>.Ok((await GetFlightDtoAsync(actor, flight.Id, ct))!);
     }
 
     // ---------------- Scope and loading ----------------
@@ -361,7 +370,12 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) :
         if (actor is null)
             return (null, null, ServiceResult<MissionDto>.Fail(ServiceError.Forbidden));
         var mission = OperationalCodes.IsMissionCode(code) ? await Visible(actor).SingleOrDefaultAsync(m => m.Code == code, ct) : null;
-        return mission is null ? (actor, null, ServiceResult<MissionDto>.Fail(ServiceError.NotFound)) : (actor, mission, null);
+        if (mission is null)
+            return (actor, null, ServiceResult<MissionDto>.Fail(ServiceError.NotFound));
+        // S06: a Viewer reads only. Editor writes; state changes stay Owner/SPHI through LifecycleRules.
+        return OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, mission.Id, ct))
+            ? (actor, mission, null)
+            : (actor, null, ServiceResult<MissionDto>.Fail(ServiceError.Forbidden));
     }
 
     private async Task<(Actor?, Flight?, Mission?, ServiceResult<FlightDto>?)> LoadFlightForWriteAsync(Guid actorId, string code, CancellationToken ct)
@@ -373,6 +387,8 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) :
         if (flight is null)
             return (actor, null, null, ServiceResult<FlightDto>.Fail(ServiceError.NotFound));
         var mission = await db.Missions.SingleAsync(m => m.Id == flight.MissionId, ct);
+        if (!OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, mission.Id, ct)))
+            return (actor, null, null, ServiceResult<FlightDto>.Fail(ServiceError.Forbidden));
         return (actor, flight, mission, null);
     }
 
@@ -394,10 +410,13 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock) :
                               m.Id, m.Code, m.Name, m.LocationName, m.MissionDate, m.Notes, m.State, UnitCode = o.Code,
                               Creator = u.PublicUid, m.CreatedByUserId, m.CreatedAtUtc, m.UpdatedAtUtc, m.StateChangedAtUtc,
                               FlightCount = db.Flights.Count(f => f.MissionId == m.Id), m.RowVersion,
+                              Grant = db.MissionShares.Where(s => s.MissionId == m.Id && s.UserId == actor.Id && s.RevokedAtUtc == null)
+                                  .Select(s => (ShareGrant?)s.Grant).FirstOrDefault(),
                           }).AsNoTracking().ToListAsync(ct);
         return rows.Select(r => new MissionDto(r.Code, r.Name, r.LocationName, r.MissionDate, r.Notes, r.State.ToString(), r.UnitCode,
             r.Creator, r.CreatedByUserId == actor.Id, r.CreatedAtUtc, r.UpdatedAtUtc, r.StateChangedAtUtc, r.FlightCount,
-            Version(r.RowVersion))).ToList();
+            Version(r.RowVersion),
+            actor.IsSphi ? "SUPERVISOR" : r.CreatedByUserId == actor.Id ? "OWNER" : r.Grant == ShareGrant.Editor ? "EDITOR" : "VIEWER")).ToList();
     }
 
     private async Task<FlightDto?> GetFlightDtoAsync(Actor actor, Guid id, CancellationToken ct) =>

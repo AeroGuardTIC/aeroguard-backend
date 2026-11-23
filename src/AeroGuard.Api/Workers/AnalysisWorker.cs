@@ -10,6 +10,18 @@ public class AnalysisWorker(IServiceScopeFactory scopes, IConfiguration config, 
         if (!config.GetValue("AiInference:WorkerEnabled", true))
             return;
 
+        try
+        {
+            using var scope = scopes.CreateScope();
+            var n = await scope.ServiceProvider.GetRequiredService<FlightProgress>().BackfillAsync(stoppingToken);
+            if (n > 0)
+                log.LogInformation("Re-derived the state of {Count} flights that had evidence but were still Planned", n);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogError(ex, "Flight state backfill failed");
+        }
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try

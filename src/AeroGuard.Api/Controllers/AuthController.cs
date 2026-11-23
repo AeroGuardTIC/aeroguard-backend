@@ -9,6 +9,7 @@ namespace AeroGuard.Api.Controllers;
 
 public record LoginRequest(string? Identifier, string? Password);
 public record FirstLoginRequest(string? Identifier, string? TemporaryPassword, string? NewPassword);
+public record ChangePasswordRequest(string? CurrentPassword, string? NewPassword, string? Email);
 public record AuthResponse(string AccessToken, DateTime AccessTokenExpiresAtUtc, string TokenType, UserProfile User);
 
 [ApiController]
@@ -63,6 +64,27 @@ public class AuthController(IAuthService auth) : ControllerBase
         var result = await auth.CompleteFirstLoginAsync(
             new FirstLoginCommand(request.Identifier ?? "", request.TemporaryPassword ?? "", request.NewPassword ?? ""), ct);
         return result.Succeeded ? NoContent() : ApiProblems.From(result.Error, result.Detail);
+    }
+
+    /// <summary>The one call a temporary-password session may make: replace the password, receive a normal session.</summary>
+    [HttpPost("change-password")]
+    [AllowPasswordChangePending]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    public async Task<IActionResult> ChangePassword(ChangePasswordRequest request, CancellationToken ct)
+    {
+        NoStore();
+        var result = await auth.ChangeTemporaryPasswordAsync(User.GetUserId(), request.CurrentPassword ?? "", request.NewPassword ?? "", request.Email ?? "", ct);
+        return Issue(result);
+    }
+
+    /// <summary>Profile &amp; Security password change for a normal (non-temporary) session.</summary>
+    [HttpPost("password")]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    public async Task<IActionResult> ChangeOwnPassword(ChangePasswordRequest request, CancellationToken ct)
+    {
+        NoStore();
+        var result = await auth.ChangeOwnPasswordAsync(User.GetUserId(), request.CurrentPassword ?? "", request.NewPassword ?? "", ct);
+        return Issue(result);
     }
 
     [HttpGet("me")]

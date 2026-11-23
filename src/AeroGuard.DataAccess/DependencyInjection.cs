@@ -74,14 +74,34 @@ public static class DependencyInjection
         services.AddScoped<IMediaService, MediaService>();
         services.AddScoped<FrameExtractionProcessor>();
 
-        // BE-4 AI analysis. The mode was validated at startup (MOCK only in Development; no REAL adapter yet).
+        // BE-4 AI analysis. The mode was validated at startup (MOCK only in Development; FastApi = REAL).
         services.Configure<AiInferenceOptions>(config.GetSection(AiInferenceOptions.Section));
         services.TryAddSingleton<IAiInferenceAdapter>(sp =>
-            string.Equals(sp.GetRequiredService<IOptions<AiInferenceOptions>>().Value.Mode?.Trim(), AiInferenceOptions.ModeMock, StringComparison.OrdinalIgnoreCase)
-                ? new MockInferenceAdapter()
-                : new UnavailableInferenceAdapter());
+        {
+            var ai = sp.GetRequiredService<IOptions<AiInferenceOptions>>().Value;
+            var mode = ai.Mode?.Trim();
+            if (string.Equals(mode, AiInferenceOptions.ModeMock, StringComparison.OrdinalIgnoreCase))
+                return new MockInferenceAdapter();
+            if (string.Equals(mode, AiInferenceOptions.ModeFastApi, StringComparison.OrdinalIgnoreCase))
+                // The worker applies AiInference:TimeoutSeconds per call; the client itself never times out first.
+                return new FastApiInferenceAdapter(
+                    new HttpClient { BaseAddress = new Uri(ai.FastApi.BaseUrl), Timeout = Timeout.InfiniteTimeSpan }, ai.FastApi);
+            return new UnavailableInferenceAdapter();
+        });
         services.AddScoped<IAnalysisService, AnalysisService>();
         services.AddScoped<AnalysisProcessor>();
+        services.AddScoped<FlightProgress>();
+        services.AddScoped<AeroGuard.Business.Reports.IReportService, ReportService>();
+        services.AddScoped<AeroGuard.Business.Missions.IShareService, ShareService>();
+        services.AddScoped<MissionInsightService>();
+        services.AddScoped<AeroGuard.Business.Missions.IMissionInsightService>(sp => sp.GetRequiredService<MissionInsightService>());
+        services.AddScoped<AeroGuard.Business.Missions.INotificationService>(sp => sp.GetRequiredService<MissionInsightService>());
+        // QuestPDF Community licence (free below USD 1M annual revenue; Thikal/Abi to confirm it fits the project).
+        QuestPDF.Settings.License = QuestPDF.Infrastructure.LicenseType.Community;
+        // Names/comments may use Sinhala/Tamil; no such font is embedded yet, so missing glyphs render blank instead of failing.
+        QuestPDF.Settings.ThrowOnMissingTextGlyphs = false;
+        services.AddScoped<AeroGuard.Business.Review.IReviewService, ReviewService>();
+        services.AddScoped<AeroGuard.Business.Dashboard.IDashboardService, DashboardService>();
         services.AddScoped<DatabaseSeeder>();
         return services;
     }

@@ -38,14 +38,14 @@ public class AuthService(
         var user = await FindForLoginAsync(command.Identifier.Trim());
         if (user is null)
         {
-            _dummyHash ??= users.PasswordHasher.HashPassword(DummyUser, "not-a-real-password-placeholder");
-            users.PasswordHasher.VerifyHashedPassword(DummyUser, _dummyHash, command.Password);
+            BurnHash(command.Password);
             await RecordAsync(null, "LOGIN_FAILED", null, "unknown identifier", ct);
             return LoginInvalid();
         }
 
         if (await users.IsLockedOutAsync(user))
         {
+            BurnHash(command.Password); // same cost as a real check, so lockout state is not visible by timing
             await RecordAsync(user.Id, "LOGIN_LOCKED_OUT", null, null, ct);
             return LoginInvalid();
         }
@@ -57,10 +57,11 @@ public class AuthService(
             return LoginInvalid();
         }
 
-        // Disabled or onboarding-pending accounts get the same public failure (S05 §05.2).
-        if (user.AccountStatus != AccountStatus.Active || user.MustChangePassword)
+        // Disabled accounts and expired temporary passwords get the same public failure (S05 §05.2).
+        var temporaryExpired = user.MustChangePassword && TemporaryPasswordExpired(user);
+        if (user.AccountStatus != AccountStatus.Active || temporaryExpired)
         {
-            await RecordAsync(user.Id, "LOGIN_BLOCKED", null, user.MustChangePassword ? "onboarding pending" : "account disabled", ct);
+            await RecordAsync(user.Id, "LOGIN_BLOCKED", null, temporaryExpired ? "temporary password expired" : "account disabled", ct);
             return LoginInvalid();
         }
 
@@ -69,13 +70,21 @@ public class AuthService(
         if (roleKey is null)
             return LoginInvalid();
 
+        // A valid temporary password opens a restricted session: Issue marks the token from MustChangePassword and
+        // PasswordChangeGate refuses everything except change-password until the password is replaced.
+        return await OpenSessionAsync(user, roleKey, "LOGIN_SUCCEEDED", "REPLACED_BY_NEW_LOGIN", ct);
+    }
+
+    /// <summary>D48 REVOKE_OLD: ends every earlier session of the account and opens a new one.</summary>
+    private async Task<ServiceResult<AuthTokens>> OpenSessionAsync(
+        ApplicationUser user, string roleKey, string eventType, string revocationReason, CancellationToken ct)
+    {
         var now = clock.GetUtcNow().UtcDateTime;
         try
         {
             await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-            // D48 REVOKE_OLD: a new login ends every earlier session of this account.
-            await RevokeSessionsAsync(user.Id, "REPLACED_BY_NEW_LOGIN", now, ct);
+            await RevokeSessionsAsync(user.Id, revocationReason, now, ct);
 
             var session = new AuthSession
             {
@@ -89,7 +98,7 @@ public class AuthService(
             db.AuthSessions.Add(session);
             var (raw, refresh) = NewRefreshToken(session, now);
             db.RefreshTokens.Add(refresh);
-            Record(user.Id, "LOGIN_SUCCEEDED", null, null, now);
+            Record(user.Id, eventType, null, null, now);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
 
@@ -190,7 +199,7 @@ public class AuthService(
             return ServiceResult.Fail(ServiceError.Validation, "Identifier, temporary password and new password are required.");
 
         // Validate the new password before touching any account so the response leaks nothing about it.
-        var policyError = PasswordRules.Validate(command.NewPassword);
+        var policyError = PasswordRules.Validate(command.NewPassword) ?? SameAsTemporary(command.TemporaryPassword, command.NewPassword);
         if (policyError is not null)
             return ServiceResult.Fail(ServiceError.Validation, policyError);
 
@@ -200,6 +209,7 @@ public class AuthService(
             || user.TemporaryPasswordExpiresAtUtc is null || user.TemporaryPasswordExpiresAtUtc <= now
             || await users.IsLockedOutAsync(user))
         {
+            BurnHash(command.TemporaryPassword); // unknown and ineligible accounts cost the same as a real check
             await RecordAsync(user?.Id, "FIRST_LOGIN_FAILED", null, null, ct);
             return ServiceResult.Fail(ServiceError.LoginInvalid);
         }
@@ -219,6 +229,92 @@ public class AuthService(
         await users.ResetAccessFailedCountAsync(user);
         await RecordAsync(user.Id, "FIRST_LOGIN_COMPLETED", null, null, ct);
         return ServiceResult.Ok();
+    }
+
+    public async Task<ServiceResult<AuthTokens>> ChangeTemporaryPasswordAsync(
+        Guid userId, string temporaryPassword, string newPassword, string gmail, CancellationToken ct = default)
+    {
+        var policyError = PasswordRules.Validate(newPassword) ?? SameAsTemporary(temporaryPassword, newPassword) ?? GmailRules.Validate(gmail);
+        if (policyError is not null)
+            return ServiceResult<AuthTokens>.Fail(ServiceError.Validation, policyError);
+        gmail = gmail.Trim();
+
+        var user = await users.FindByIdAsync(userId.ToString());
+        if (user is null || user.AccountStatus != AccountStatus.Active)
+            return AuthRequired();
+        if (!user.MustChangePassword)
+            return ServiceResult<AuthTokens>.Fail(ServiceError.InvalidState, "No password change is pending for this account.");
+        if (TemporaryPasswordExpired(user) || await users.IsLockedOutAsync(user))
+            return AuthRequired();
+
+        // Checked before anything is written, so a taken address never leaves a half-finished change.
+        var owner = await users.FindByEmailAsync(gmail);
+        if (owner is not null && owner.Id != user.Id)
+            return ServiceResult<AuthTokens>.Fail(ServiceError.Conflict, "This Gmail address is already used by another account.");
+
+        var changed = await users.ChangePasswordAsync(user, temporaryPassword, newPassword);
+        if (!changed.Succeeded)
+        {
+            // The caller already holds this account's session, so naming the wrong field leaks nothing.
+            var mismatch = changed.Errors.Any(e => e.Code == nameof(IdentityErrorDescriber.PasswordMismatch));
+            if (mismatch)
+                await users.AccessFailedAsync(user);
+            await RecordAsync(user.Id, "FIRST_LOGIN_FAILED", null, null, ct);
+            return ServiceResult<AuthTokens>.Fail(ServiceError.Validation,
+                mismatch ? "The temporary password is incorrect." : "The new password was not accepted.");
+        }
+
+        user.MustChangePassword = false;
+        user.TemporaryPasswordExpiresAtUtc = null;
+        if (!string.Equals(user.Email, gmail, StringComparison.OrdinalIgnoreCase))
+        {
+            // Stored unverified (no mail delivery yet): sign-in by e-mail needs EmailConfirmed, so it stays by UserID.
+            user.Email = gmail;
+            user.NormalizedEmail = users.NormalizeEmail(gmail);
+            user.EmailConfirmed = false;
+        }
+        // shortcut: two accounts claiming one new Gmail at the same instant pass the check above and the unique index
+        // throws here (500); acceptable for a manual one-time step, wrap in a transaction if it ever matters.
+        await users.UpdateAsync(user);
+        await users.ResetAccessFailedCountAsync(user);
+
+        var roleKey = await GetRoleKeyAsync(user);
+        if (roleKey is null)
+            return AuthRequired();
+
+        // ChangePasswordAsync rotated the security stamp, so the restricted session is already dead: open a normal one.
+        return await OpenSessionAsync(user, roleKey, "FIRST_LOGIN_COMPLETED", "PASSWORD_CHANGED", ct);
+    }
+
+    public async Task<ServiceResult<AuthTokens>> ChangeOwnPasswordAsync(Guid userId, string currentPassword, string newPassword, CancellationToken ct = default)
+    {
+        var policyError = PasswordRules.Validate(newPassword)
+                          ?? (currentPassword == newPassword ? "The new password must differ from the current one." : null);
+        if (policyError is not null)
+            return ServiceResult<AuthTokens>.Fail(ServiceError.Validation, policyError);
+
+        var user = await users.FindByIdAsync(userId.ToString());
+        if (user is null || user.AccountStatus != AccountStatus.Active || await users.IsLockedOutAsync(user))
+            return AuthRequired();
+        if (user.MustChangePassword)
+            return ServiceResult<AuthTokens>.Fail(ServiceError.InvalidState, "A temporary password is pending: use the password-change popup.");
+
+        var changed = await users.ChangePasswordAsync(user, currentPassword, newPassword);
+        if (!changed.Succeeded)
+        {
+            var mismatch = changed.Errors.Any(e => e.Code == nameof(IdentityErrorDescriber.PasswordMismatch));
+            if (mismatch)
+                await users.AccessFailedAsync(user); // counts toward the D55 lockout like a failed sign-in
+            await RecordAsync(user.Id, "PASSWORD_CHANGE_FAILED", null, null, ct);
+            return ServiceResult<AuthTokens>.Fail(ServiceError.Validation,
+                mismatch ? "The current password is incorrect." : "The new password was not accepted.");
+        }
+        await users.ResetAccessFailedCountAsync(user);
+        var roleKey = await GetRoleKeyAsync(user);
+        if (roleKey is null)
+            return AuthRequired();
+        // The stamp rotated: every other session is dead. Open a fresh one for this browser.
+        return await OpenSessionAsync(user, roleKey, "PASSWORD_CHANGED", "PASSWORD_CHANGED", ct);
     }
 
     public async Task<ServiceResult<UserProfile>> GetProfileAsync(Guid userId, CancellationToken ct = default)
@@ -242,7 +338,13 @@ public class AuthService(
     }
 
     internal static UserProfile ToProfile(ApplicationUser user, string roleKey) =>
-        new(user.PublicUid, roleKey, user.FullName, user.AccountStatus.ToString().ToUpperInvariant());
+        new(user.PublicUid, roleKey, user.FullName, user.AccountStatus.ToString().ToUpperInvariant(), user.MustChangePassword, user.Email);
+
+    private bool TemporaryPasswordExpired(ApplicationUser user) =>
+        user.TemporaryPasswordExpiresAtUtc is null || user.TemporaryPasswordExpiresAtUtc <= clock.GetUtcNow().UtcDateTime;
+
+    private static string? SameAsTemporary(string temporaryPassword, string newPassword) =>
+        temporaryPassword == newPassword ? "The new password must be different from the temporary password." : null;
 
     // PHI signs in with PublicUid; SUPER_ADMIN and SPH may also use a confirmed e-mail address.
     private async Task<ApplicationUser?> FindForLoginAsync(string identifier)
@@ -270,7 +372,7 @@ public class AuthService(
 
     private AuthTokens Issue(ApplicationUser user, string roleKey, Guid sessionId, string rawRefresh, DateTime refreshExpires)
     {
-        var (access, accessExpires) = tokenIssuer.CreateAccessToken(user.Id, sessionId, roleKey);
+        var (access, accessExpires) = tokenIssuer.CreateAccessToken(user.Id, sessionId, roleKey, user.MustChangePassword);
         return new AuthTokens(access, accessExpires, rawRefresh, refreshExpires, ToProfile(user, roleKey));
     }
 
@@ -300,6 +402,13 @@ public class AuthService(
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAtUtc, now), ct);
         await db.AuthSessions.Where(s => sessionIds.Contains(s.Id))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAtUtc, now).SetProperty(x => x.RevocationReason, reason), ct);
+    }
+
+    /// <summary>Spends one password-hash verification so failure paths match the timing of a real check.</summary>
+    private void BurnHash(string password)
+    {
+        _dummyHash ??= users.PasswordHasher.HashPassword(DummyUser, "not-a-real-password-placeholder");
+        users.PasswordHasher.VerifyHashedPassword(DummyUser, _dummyHash, password);
     }
 
     private void Record(Guid? userId, string type, Guid? actor, string? detail, DateTime now) =>

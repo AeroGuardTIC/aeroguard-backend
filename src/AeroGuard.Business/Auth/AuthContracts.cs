@@ -6,7 +6,9 @@ public record LoginCommand(string Identifier, string Password);
 
 public record FirstLoginCommand(string Identifier, string TemporaryPassword, string NewPassword);
 
-public record UserProfile(string PublicUid, string RoleKey, string DisplayName, string AccountStatus);
+/// <param name="MustChangePassword">True while the account still has its temporary password: the session can only replace it.</param>
+/// <param name="Email">The account's own e-mail, if any (prefills the Gmail field of the password-change popup).</param>
+public record UserProfile(string PublicUid, string RoleKey, string DisplayName, string AccountStatus, bool MustChangePassword, string? Email);
 
 /// <summary>Result of login/refresh. RefreshToken is raw and must only travel in the HttpOnly cookie.</summary>
 public record AuthTokens(
@@ -22,6 +24,13 @@ public interface IAuthService
     Task<ServiceResult<AuthTokens>> RefreshAsync(string refreshToken, CancellationToken ct = default);
     Task LogoutAsync(string? refreshToken, CancellationToken ct = default);
     Task<ServiceResult> CompleteFirstLoginAsync(FirstLoginCommand command, CancellationToken ct = default);
+
+    /// <summary>Replaces the temporary password and records the Gmail address from inside the restricted session, then opens a normal session.</summary>
+    Task<ServiceResult<AuthTokens>> ChangeTemporaryPasswordAsync(Guid userId, string temporaryPassword, string newPassword, string gmail, CancellationToken ct = default);
+
+    /// <summary>Profile &amp; Security: a normal account changes its own password (D56 rules), other sessions end, a new one opens.</summary>
+    Task<ServiceResult<AuthTokens>> ChangeOwnPasswordAsync(Guid userId, string currentPassword, string newPassword, CancellationToken ct = default);
+
     Task<ServiceResult<UserProfile>> GetProfileAsync(Guid userId, CancellationToken ct = default);
 
     /// <summary>Per-request check (D48): session live, user active, security stamp unchanged.</summary>
@@ -31,7 +40,8 @@ public interface IAuthService
 /// <summary>Issues short-lived access tokens. Implemented in the API layer (JWT).</summary>
 public interface ITokenIssuer
 {
-    (string Token, DateTime ExpiresAtUtc) CreateAccessToken(Guid userId, Guid sessionId, string roleKey);
+    /// <param name="passwordChangeRequired">Marks the token as a temporary-password session (see PasswordChangeGate).</param>
+    (string Token, DateTime ExpiresAtUtc) CreateAccessToken(Guid userId, Guid sessionId, string roleKey, bool passwordChangeRequired);
 }
 
 public class AuthOptions

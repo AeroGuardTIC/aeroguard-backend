@@ -123,7 +123,7 @@ public class MediaIntakeTests(AeroGuardApiFactory factory) : MediaTestBase(facto
         var mov = (await (await UploadAsync(owner, flight.Code, SyntheticMedia.Mp4Structure(brand: "qt  "), "clip.mov")).Content.ReadFromJsonAsync<MediaDto>())!;
 
         Assert.Equal(("Image", "image/jpeg"), (jpeg.Kind, jpeg.ContentType));
-        Assert.Equal(("Video", "video/mp4", "Pending", 5000), (mp4.Kind, mp4.ContentType, mp4.ProcessingState, mp4.FrameIntervalMs!.Value));
+        Assert.Equal(("Video", "video/mp4", "Pending", 2000), (mp4.Kind, mp4.ContentType, mp4.ProcessingState, mp4.FrameIntervalMs!.Value));
         Assert.Equal("video/quicktime", mov.ContentType);
     }
 
@@ -187,11 +187,11 @@ public class MediaIntakeTests(AeroGuardApiFactory factory) : MediaTestBase(facto
         Assert.Equal(HttpStatusCode.Conflict, afterReview.StatusCode);
         Assert.Equal("INVALID_STATE", await AuthEndpointTests.CodeAsync(afterReview));
 
-        // Upload does not move the D13 flight lifecycle (OPS-G19 undecided).
+        // OPS-G19 system-derived: the first accepted file moves Planned -> Uploaded.
         var (owner2, _, _, flight2) = await ArrangeFlightAsync();
         await UploadAsync(owner2, flight2.Code, SyntheticMedia.Png(32), "ok.png");
         var after = await (await SendAsync(owner2, HttpMethod.Get, $"/api/v1/flights/{flight2.Code}")).Content.ReadFromJsonAsync<FlightDto>();
-        Assert.Equal("Planned", after!.State);
+        Assert.Equal("Uploaded", after!.State);
     }
 
     [Fact]
@@ -281,7 +281,7 @@ public class FramePipelineTests(SyntheticExtractionFactory factory) : MediaTestB
 
         var frames = (await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/media/{video.Id}/frames")).Content.ReadFromJsonAsync<List<FrameDto>>())!;
         Assert.Equal([0, 1, 2], frames.Select(f => f.FrameIndex));
-        Assert.Equal([0L, 5000L, 10000L], frames.Select(f => f.TimestampMs));
+        Assert.Equal([0L, 2000L, 4000L], frames.Select(f => f.TimestampMs));
         foreach (var frame in frames)
         {
             var bytes = await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/frames/{frame.Id}/content")).Content.ReadAsByteArrayAsync();

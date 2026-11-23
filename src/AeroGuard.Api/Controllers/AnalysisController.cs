@@ -30,6 +30,13 @@ public class AnalysisController(IAnalysisService analysis) : ControllerBase
         return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
     }
 
+    [HttpGet("api/v1/media/{id:guid}/ai-jobs")]
+    public async Task<IActionResult> ListForMedia(Guid id, CancellationToken ct)
+    {
+        var result = await analysis.ListForMediaAsync(User.GetUserId(), id, ct);
+        return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
+    }
+
     [HttpGet("api/v1/ai-jobs/{id:guid}")]
     public async Task<IActionResult> Get(Guid id, CancellationToken ct)
     {

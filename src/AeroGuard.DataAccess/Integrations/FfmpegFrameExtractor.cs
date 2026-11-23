@@ -43,7 +43,8 @@ public class FfmpegFrameExtractor(FrameExtractionOptions options) : IVideoFrameE
                  {
                      "-hide_banner", "-nostdin", "-loglevel", "info", "-i", videoPath,
                      "-vf", $"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{seconds})',showinfo",
-                     "-vsync", "vfr", "-f", "image2", Path.Combine(outputDirectory, "frame_%06d.png"),
+                     // -fps_mode replaces -vsync (deprecated in FFmpeg 5.1, removed by 9.0: "Unrecognized option 'vsync'").
+                     "-fps_mode", "vfr", "-f", "image2", Path.Combine(outputDirectory, "frame_%06d.png"),
                  })
             start.ArgumentList.Add(arg);
 

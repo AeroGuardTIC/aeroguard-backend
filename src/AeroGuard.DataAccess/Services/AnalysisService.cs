@@ -16,7 +16,7 @@ namespace AeroGuard.DataAccess.Services;
 /// Manual AI jobs (S08 §08.3–08.6). Authorization and the frozen selection are settled before anything is queued;
 /// upload never starts AI. Same scope as missions: invisible → 404, SUPER_ADMIN/unit-less → 403.
 /// </summary>
-public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInferenceOptions> options, TimeProvider clock) : IAnalysisService
+public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInferenceOptions> options, TimeProvider clock, FlightProgress progress) : IAnalysisService
 {
     // Same gate as upload: Reviewed/Completed flights and non-Active missions are read-only (D60/D61, OPS-G19).
     private static readonly FlightState[] AnalyzableFlightStates = [FlightState.Planned, FlightState.Uploaded, FlightState.Analyzed];
@@ -31,6 +31,8 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
         var target = await FindTargetAsync(actor, flightCode, ct);
         if (target is null)
             return Fail<Created<AnalysisJobDto>>(ServiceError.NotFound);
+        if (!OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, target.Mission.Id, ct)))
+            return Fail<Created<AnalysisJobDto>>(ServiceError.Forbidden); // Viewer
         var stateError = LifecycleError(target.Mission, target.Flight);
         if (stateError is not null)
             return Fail<Created<AnalysisJobDto>>(ServiceError.InvalidState, stateError);
@@ -140,6 +142,7 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
             });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await progress.RecalculateAsync(target.Flight.Id, actor.Id, ct); // a new run is not finished: back to Uploaded
 
         var dto = await GetJobAsync(actorId, job.Id, ct);
         return ServiceResult<Created<AnalysisJobDto>>.Ok(new Created<AnalysisJobDto>(dto.Value!, false));
@@ -157,6 +160,8 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
                             select new Target(f, m)).AsNoTracking().SingleOrDefaultAsync(ct);
         if (target is null)
             return Fail<AnalysisJobDto>(ServiceError.NotFound);
+        if (!OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, target.Mission.Id, ct)))
+            return Fail<AnalysisJobDto>(ServiceError.Forbidden); // Viewer
         var stateError = LifecycleError(target.Mission, target.Flight);
         if (stateError is not null)
             return Fail<AnalysisJobDto>(ServiceError.InvalidState, stateError);
@@ -184,6 +189,7 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
         await db.SaveChangesAsync(ct);
         await RecomputeJobStateAsync(db, jobId, now, ct);
         await tx.CommitAsync(ct);
+        await progress.RecalculateAsync(target.Flight.Id, actor.Id, ct);
         return await GetJobAsync(actorId, jobId, ct);
     }
 
@@ -198,6 +204,24 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
         // shortcut: unpaged (a flight has few jobs); add paging if jobs per flight grow large.
         var jobs = await ProjectJobsAsync(db.AiJobs.Where(j => j.FlightId == flightId), false, ct);
         return ServiceResult<IReadOnlyList<AnalysisJobDto>>.Ok(jobs);
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<AnalysisJobDto>>> ListForMediaAsync(Guid actorId, Guid mediaId, CancellationToken ct = default)
+    {
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (actor is null)
+            return Fail<IReadOnlyList<AnalysisJobDto>>(ServiceError.Forbidden);
+        var visible = await (from a in db.MediaAssets
+                             join f in OperationalScope.VisibleFlights(db, actor) on a.FlightId equals f.Id
+                             where a.Id == mediaId
+                             select a.Id).AnyAsync(ct);
+        if (!visible)
+            return Fail<IReadOnlyList<AnalysisJobDto>>(ServiceError.NotFound);
+        // Jobs that analysed this image, or any frame of this video (a flight-wide ALL job counts too).
+        var frameIds = db.VideoFrames.Where(fr => fr.MediaAssetId == mediaId).Select(fr => fr.Id);
+        var jobs = db.AiJobs.Where(j => db.AiJobItems.Any(i => i.JobId == j.Id
+            && (i.MediaAssetId == mediaId || (i.VideoFrameId != null && frameIds.Contains(i.VideoFrameId.Value)))));
+        return ServiceResult<IReadOnlyList<AnalysisJobDto>>.Ok(await ProjectJobsAsync(jobs, false, ct));
     }
 
     public async Task<ServiceResult<AnalysisJobDto>> GetJobAsync(Guid actorId, Guid jobId, CancellationToken ct = default)

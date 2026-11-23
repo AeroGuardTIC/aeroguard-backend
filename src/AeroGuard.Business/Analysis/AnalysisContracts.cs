@@ -31,6 +31,8 @@ public interface IAnalysisService
 {
     Task<ServiceResult<Created<AnalysisJobDto>>> CreateJobAsync(Guid actorId, string flightCode, CreateAnalysisJobRequest request, string? idempotencyKey, CancellationToken ct = default);
     Task<ServiceResult<IReadOnlyList<AnalysisJobDto>>> ListForFlightAsync(Guid actorId, string flightCode, CancellationToken ct = default);
+    /// <summary>Runs that covered one image or any frame of one video, newest first.</summary>
+    Task<ServiceResult<IReadOnlyList<AnalysisJobDto>>> ListForMediaAsync(Guid actorId, Guid mediaId, CancellationToken ct = default);
     Task<ServiceResult<AnalysisJobDto>> GetJobAsync(Guid actorId, Guid jobId, CancellationToken ct = default);
     Task<ServiceResult<IReadOnlyList<DetectionDto>>> GetDetectionsAsync(Guid actorId, Guid jobId, CancellationToken ct = default);
 
@@ -67,10 +69,12 @@ public class AiInferenceOptions
     public const string Section = "AiInference";
     public const string ModeDisabled = "Disabled";
     public const string ModeMock = "Mock";
+    public const string ModeFastApi = "FastApi";
 
     public string Mode { get; set; } = ModeDisabled;
     public bool WorkerEnabled { get; set; } = true;
-    public int MaxSelection { get; set; } = 500;
+    /// <summary>600 = a 20-minute video at the 2-second frame interval (Thikal, 2026-11-19).</summary>
+    public int MaxSelection { get; set; } = 600;
     public int MaxDetectionsPerImage { get; set; } = 300;
 
     /// <summary>D59 bounded automatic redelivery of the same attempt (numeric budget is CLARIFY).</summary>
@@ -79,10 +83,12 @@ public class AiInferenceOptions
     public int LeaseSeconds { get; set; } = 300;
     public int TimeoutSeconds { get; set; } = 120;
 
+    public FastApiInferenceOptions FastApi { get; set; } = new();
+
     /// <summary>
-    /// Fail closed at startup: MOCK only in Development; no REAL adapter exists yet, so any other mode is refused.
+    /// Fail closed at startup: MOCK only in Development; FastApi needs an absolute http(s) BaseUrl and an ApiKey.
     /// </summary>
-    public static string ValidateMode(string? mode, bool isDevelopment)
+    public static string ValidateMode(string? mode, bool isDevelopment, FastApiInferenceOptions? fastApi = null)
     {
         var value = string.IsNullOrWhiteSpace(mode) ? ModeDisabled : mode.Trim();
         if (value.Equals(ModeDisabled, StringComparison.OrdinalIgnoreCase))
@@ -90,7 +96,29 @@ public class AiInferenceOptions
         if (value.Equals(ModeMock, StringComparison.OrdinalIgnoreCase))
             return isDevelopment ? ModeMock
                 : throw new InvalidOperationException("AiInference:Mode=Mock is allowed only in Development. MOCK results must never reach a non-development environment.");
-        throw new InvalidOperationException(
-            $"AiInference:Mode '{value}' is not supported. No REAL inference adapter is implemented yet (awaiting the approved FastAPI YOLO11 contract).");
+        if (value.Equals(ModeFastApi, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(fastApi?.BaseUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+                throw new InvalidOperationException("AiInference:FastApi:BaseUrl must be an absolute http(s) URL.");
+            if (string.IsNullOrWhiteSpace(fastApi!.ApiKey))
+                throw new InvalidOperationException("AiInference:FastApi:ApiKey is required (user-secrets/environment; never commit it).");
+            return ModeFastApi;
+        }
+        throw new InvalidOperationException($"AiInference:Mode '{value}' is not supported. Use Disabled, Mock (Development only) or FastApi.");
     }
+}
+
+/// <summary>
+/// Kayal's FastAPI YOLO11 service. Contract: docs/proposals/fastapi-inference-request-for-kayal-2026-11-19.md, accepted by
+/// Kayal as a proposed technical response (2026-11-20, not frozen; Abi approves final settings).
+/// </summary>
+public class FastApiInferenceOptions
+{
+    public string BaseUrl { get; set; } = string.Empty;
+    public string ApiKey { get; set; } = string.Empty;
+    /// <summary>Kayal proposed a Bearer API key: <c>Authorization: Bearer &lt;key&gt;</c>.</summary>
+    public string ApiKeyHeader { get; set; } = "Authorization";
+    /// <summary>Prefix before the key; empty sends the raw key (for a custom header such as X-Api-Key).</summary>
+    public string ApiKeyScheme { get; set; } = "Bearer";
+    public string InferPath { get; set; } = "/v1/infer";
 }

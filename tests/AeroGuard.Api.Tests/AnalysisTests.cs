@@ -576,12 +576,20 @@ public class AnalysisEngineTests(ScriptedAiFactory factory) : AnalysisTestBase(f
 public class AnalysisUnitTests
 {
     [Fact]
-    public void Mock_mode_is_refused_outside_development_and_real_mode_is_refused_everywhere()
+    public void Mock_mode_is_refused_outside_development_and_FastApi_needs_url_and_key()
     {
         Assert.Equal("Disabled", AiInferenceOptions.ValidateMode(null, false));
         Assert.Equal("Mock", AiInferenceOptions.ValidateMode("mock", true));
         Assert.Contains("only in Development", Assert.Throws<InvalidOperationException>(() => AiInferenceOptions.ValidateMode("Mock", false)).Message);
-        Assert.Contains("No REAL inference adapter", Assert.Throws<InvalidOperationException>(() => AiInferenceOptions.ValidateMode("Real", true)).Message);
+        Assert.Contains("not supported", Assert.Throws<InvalidOperationException>(() => AiInferenceOptions.ValidateMode("Real", true)).Message);
+
+        var ok = new FastApiInferenceOptions { BaseUrl = "http://ai.internal:8000", ApiKey = "k" };
+        Assert.Equal("FastApi", AiInferenceOptions.ValidateMode("fastapi", false, ok));
+        Assert.Contains("BaseUrl", Assert.Throws<InvalidOperationException>(() => AiInferenceOptions.ValidateMode("FastApi", false, null)).Message);
+        Assert.Contains("BaseUrl", Assert.Throws<InvalidOperationException>(() =>
+            AiInferenceOptions.ValidateMode("FastApi", false, new FastApiInferenceOptions { BaseUrl = "ftp://x", ApiKey = "k" })).Message);
+        Assert.Contains("ApiKey", Assert.Throws<InvalidOperationException>(() =>
+            AiInferenceOptions.ValidateMode("FastApi", false, new FastApiInferenceOptions { BaseUrl = "https://x" })).Message);
     }
 
     [Fact]

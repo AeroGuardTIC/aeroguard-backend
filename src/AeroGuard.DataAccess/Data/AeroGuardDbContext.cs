@@ -29,6 +29,12 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
     public DbSet<AiJobItem> AiJobItems => Set<AiJobItem>();
     public DbSet<AnalysisAttempt> AnalysisAttempts => Set<AnalysisAttempt>();
     public DbSet<Detection> Detections => Set<Detection>();
+    public DbSet<DetectionReview> DetectionReviews => Set<DetectionReview>();
+    public DbSet<ReviewDispute> ReviewDisputes => Set<ReviewDispute>();
+    public DbSet<ReviewDisputeEvent> ReviewDisputeEvents => Set<ReviewDisputeEvent>();
+    public DbSet<InspectionReport> InspectionReports => Set<InspectionReport>();
+    public DbSet<MissionShare> MissionShares => Set<MissionShare>();
+    public DbSet<Notification> Notifications => Set<Notification>();
 
     public const string MissionCodeSequence = "MissionCodeSequence";
 
@@ -245,6 +251,88 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             // Retry-safe: one box per local index per attempt.
             e.HasIndex(x => new { x.AttemptId, x.LocalIndex }).IsUnique();
             e.HasOne<AnalysisAttempt>().WithMany().HasForeignKey(x => x.AttemptId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // S09 human review: per-reviewer version chains, append-only (D36/D37).
+        builder.Entity<DetectionReview>(e =>
+        {
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_DetectionReviews_AppendOnly");
+                t.HasCheckConstraint("CK_DetectionReviews_VersionNo", "[VersionNo] >= 1");
+            });
+            e.Property(x => x.Verdict).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Comment).HasMaxLength(500);
+            // One version number per (detection, reviewer): concurrent saves of the same version collide here.
+            e.HasIndex(x => new { x.DetectionId, x.ReviewerUserId, x.VersionNo }).IsUnique();
+            e.HasOne<Detection>().WithMany().HasForeignKey(x => x.DetectionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ReviewerUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<ReviewDispute>(e =>
+        {
+            e.ToTable(t => { t.HasTrigger("TR_ReviewDisputes_NoDelete"); t.HasTrigger("TR_ReviewDisputes_Guard"); });
+            e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.EffectiveVerdict).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasIndex(x => x.DetectionId).IsUnique();
+            e.HasIndex(x => new { x.OrganizationUnitId, x.State });
+            e.HasOne<Detection>().WithMany().HasForeignKey(x => x.DetectionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Flight>().WithMany().HasForeignKey(x => x.FlightId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OrganizationUnit>().WithMany().HasForeignKey(x => x.OrganizationUnitId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<ReviewDisputeEvent>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_ReviewDisputeEvents_AppendOnly"));
+            e.Property(x => x.Action).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.EffectiveVerdict).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Reason).HasMaxLength(500);
+            e.HasIndex(x => x.DisputeId);
+            e.HasOne<ReviewDispute>().WithMany().HasForeignKey(x => x.DisputeId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ActorUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // S10 Inspection report versions: immutable, one version number per mission (allocated under the mission lock).
+        builder.Entity<InspectionReport>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_InspectionReports_AppendOnly"));
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(10);
+            e.Property(x => x.Code).HasMaxLength(32).IsRequired();
+            e.HasIndex(x => x.Code).IsUnique();
+            e.HasIndex(x => new { x.MissionId, x.VersionNo }).IsUnique();
+            e.Property(x => x.StorageKey).HasMaxLength(200).IsRequired();
+            e.HasIndex(x => x.StorageKey).IsUnique();
+            e.Property(x => x.Sha256).HasMaxLength(32).IsFixedLength().IsRequired();
+            e.Property(x => x.SourceJson).IsRequired();
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OrganizationUnit>().WithMany().HasForeignKey(x => x.OrganizationUnitId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // S06 mission grants: at most one CURRENT grant per (mission, PHI); revoked rows stay as history.
+        builder.Entity<MissionShare>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_MissionShares_NoDelete"));
+            e.Property(x => x.Grant).HasConversion<string>().HasMaxLength(10);
+            e.HasIndex(x => new { x.MissionId, x.UserId }).IsUnique().HasFilter("[RevokedAtUtc] IS NULL");
+            e.HasIndex(x => new { x.UserId, x.RevokedAtUtc });
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.GrantedByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.RevokedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // D49 in-app notifications, one row per recipient.
+        builder.Entity<Notification>(e =>
+        {
+            e.Property(x => x.Category).HasMaxLength(20);
+            e.Property(x => x.Text).HasMaxLength(300);
+            e.Property(x => x.Link).HasMaxLength(200);
+            e.HasIndex(x => new { x.RecipientUserId, x.CreatedAtUtc });
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.RecipientUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }
