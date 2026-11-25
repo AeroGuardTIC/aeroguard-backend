@@ -570,6 +570,19 @@ public class AnalysisEngineTests(ScriptedAiFactory factory) : AnalysisTestBase(f
         Assert.Equal("INFERENCE_FAILED", attempt.FailureCode);
         Assert.DoesNotContain("secret", attempt.FailureDetail);
     }
+
+    [Fact]
+    public async Task Engine_refusal_keeps_its_safe_status_and_code()
+    {
+        var (owner, _, _, flight) = await ArrangeFlightAsync();
+        await UploadPngAsync(owner, flight.Code, 221, 70, 10);
+        Engine.Behavior = _ => throw new PermanentInferenceException("AI service refused the image (413, IMAGE_TOO_LARGE).");
+        var job = await CreateJobAsync(owner, flight.Code, All);
+        Assert.Equal([AnalysisOutcome.Failed], await DrainAsync(job.Id));
+
+        var attempt = (await GetJobAsync(owner, job.Id)).Items![0].Attempts[0];
+        Assert.Equal(("INFERENCE_FAILED", "AI service refused the image (413, IMAGE_TOO_LARGE)."), (attempt.FailureCode, attempt.FailureDetail));
+    }
 }
 
 /// <summary>Pure rules (no database).</summary>

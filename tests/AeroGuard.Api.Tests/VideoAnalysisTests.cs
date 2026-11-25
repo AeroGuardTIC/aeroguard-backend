@@ -189,7 +189,7 @@ public class FastApiInferenceAdapterTests
     public async Task Refusals_and_bad_bodies_fail_the_attempt_without_leaking_detail(HttpStatusCode status, string body, string expected)
     {
         var (adapter, _) = Adapter(status, body);
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => adapter.InferAsync(Request(), CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<PermanentInferenceException>(() => adapter.InferAsync(Request(), CancellationToken.None));
         Assert.Contains(expected, ex.Message);
         Assert.DoesNotContain("secret", ex.Message);
     }
@@ -198,7 +198,7 @@ public class FastApiInferenceAdapterTests
     public async Task Size_differing_from_the_stored_file_is_refused_as_a_rotated_or_resized_grid()
     {
         var (adapter, _) = Adapter(HttpStatusCode.OK, """{ "image": { "width": 48, "height": 64 }, "detections": [] }""");
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => adapter.InferAsync(Request(), CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<PermanentInferenceException>(() => adapter.InferAsync(Request(), CancellationToken.None));
         Assert.Contains("48x64", ex.Message);
 
         var (same, _) = Adapter(HttpStatusCode.OK, """{ "image": { "width": 64, "height": 48 }, "detections": [] }""");
@@ -209,7 +209,7 @@ public class FastApiInferenceAdapterTests
     public async Task Answer_for_another_request_id_is_refused()
     {
         var (adapter, _) = Adapter(HttpStatusCode.OK, $$"""{ "requestId": "{{Guid.NewGuid()}}", "detections": [] }""");
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => adapter.InferAsync(Request(), CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<PermanentInferenceException>(() => adapter.InferAsync(Request(), CancellationToken.None));
         Assert.Contains("different requestId", ex.Message);
     }
 }

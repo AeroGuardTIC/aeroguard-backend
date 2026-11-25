@@ -64,6 +64,12 @@ public interface IAiInferenceAdapter
 /// <summary>Thrown by an adapter for a failure that may succeed on redelivery (network, timeout, 429/503).</summary>
 public class TransientInferenceException(string message) : Exception(message);
 
+/// <summary>
+/// Thrown by an adapter for a refusal or an unusable answer that redelivery cannot fix. The message must be safe to
+/// store and show: an HTTP status and a short engine code at most, never the engine's detail text, paths or hosts.
+/// </summary>
+public class PermanentInferenceException(string message) : Exception(message);
+
 public class AiInferenceOptions
 {
     public const string Section = "AiInference";
