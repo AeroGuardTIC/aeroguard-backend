@@ -105,4 +105,18 @@ public static class DependencyInjection
         services.AddScoped<DatabaseSeeder>();
         return services;
     }
+
+    /// <summary>
+    /// Fails startup while migrations are pending. On an outdated schema the API still answered /health while the
+    /// workers could not write, so the problem stayed hidden. Checks only; it never applies migrations.
+    /// </summary>
+    public static async Task EnsureDatabaseUpToDateAsync(this IServiceProvider services)
+    {
+        using var scope = services.CreateScope();
+        var pending = (await scope.ServiceProvider.GetRequiredService<AeroGuardDbContext>().Database.GetPendingMigrationsAsync()).ToList();
+        if (pending.Count > 0)
+            throw new InvalidOperationException(
+                $"The database has {pending.Count} pending migration(s): {string.Join(", ", pending)}. " +
+                "Apply them with `dotnet ef database update` before starting the API.");
+    }
 }

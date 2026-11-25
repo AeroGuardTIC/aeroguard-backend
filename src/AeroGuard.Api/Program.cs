@@ -120,6 +120,9 @@ AeroGuard.Business.Analysis.AiInferenceOptions.ValidateMode(
     app.Configuration[$"{AeroGuard.Business.Analysis.AiInferenceOptions.Section}:Mode"], app.Environment.IsDevelopment(),
     app.Configuration.GetSection($"{AeroGuard.Business.Analysis.AiInferenceOptions.Section}:FastApi").Get<AeroGuard.Business.Analysis.FastApiInferenceOptions>());
 
+// Refuse to start or seed on an outdated schema. Migrations remain a separate, approved `dotnet ef database update` step.
+await app.Services.EnsureDatabaseUpToDateAsync();
+
 // `dotnet run -- --seed`: idempotent reference data + bootstrap super admin from configuration, then exit.
 if (args.Contains("--seed"))
 {
