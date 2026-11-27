@@ -62,7 +62,7 @@ public abstract class MediaTestBase(AeroGuardApiFactory factory)
         var user = await Factory.CreateUserAsync(RoleKeys.Phi, unitCode: unitCode ?? AeroGuardApiFactory.Unit);
         var owner = await LoginAsync(user);
         var created = await SendAsync(owner, HttpMethod.Post, "/api/v1/missions",
-            new { name = "Synthetic media mission", locationName = "Synthetic ward", missionDate = "2026-11-12" });
+            new { name = AeroGuardApiFactory.UniqueName("Synthetic media mission"), locationName = "Synthetic ward", missionDate = AeroGuardApiFactory.FutureMissionDate });
         var mission = (await created.Content.ReadFromJsonAsync<MissionDto>())!;
         mission = (await (await SendAsync(owner, HttpMethod.Post, $"/api/v1/missions/{mission.Code}/transitions",
             new { targetState = "Active", expectedVersion = mission.Version })).Content.ReadFromJsonAsync<MissionDto>())!;

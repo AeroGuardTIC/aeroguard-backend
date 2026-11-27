@@ -9,7 +9,7 @@ public record MissionDto(
     string Access); // OWNER / SUPERVISOR / EDITOR / VIEWER (S06 §06.3)
 
 public record FlightDto(
-    string Code, string MissionCode, int FlightNo, string State, string? Notes, DateTime? CapturedAtUtc,
+    string Code, string MissionCode, int FlightNo, string? Name, string State, string? Notes, DateTime? CapturedAtUtc,
     string CreatedByPublicUid, DateTime CreatedAtUtc, DateTime UpdatedAtUtc, DateTime StateChangedAtUtc, string Version);
 
 public record PagedResult<T>(IReadOnlyList<T> Items, int Page, int PageSize, int TotalCount);
@@ -20,8 +20,8 @@ public record Created<T>(T Value, bool Replayed);
 public record CreateMissionCommand(string? Name, string? LocationName, DateOnly? MissionDate, string? Notes, string? IdempotencyKey);
 public record UpdateMissionCommand(string? Name, string? LocationName, DateOnly? MissionDate, string? Notes, string? ExpectedVersion);
 public record TransitionCommand(string? TargetState, string? Reason, string? ExpectedVersion);
-public record CreateFlightCommand(string? Notes, string? IdempotencyKey);
-public record UpdateFlightCommand(string? Notes, string? ExpectedVersion);
+public record CreateFlightCommand(string? Name, string? Notes, string? IdempotencyKey);
+public record UpdateFlightCommand(string? Name, string? Notes, string? ExpectedVersion);
 public record MissionQuery(string? State, string? Search, int Page = 1, int PageSize = 20);
 
 public interface IMissionService

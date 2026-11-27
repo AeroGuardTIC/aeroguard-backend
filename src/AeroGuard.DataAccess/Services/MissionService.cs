@@ -35,15 +35,20 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
             return ServiceResult<Created<MissionDto>>.Fail(ServiceError.Forbidden,
                 actor.IsSphi ? "SPHI top-level mission creation is not enabled (PERM-G01)." : null);
 
-        var error = ValidateMissionFields(c.Name, c.LocationName, c.MissionDate, c.Notes) ?? ValidateKey(c.IdempotencyKey);
+        var error = ValidateMissionFields(c.Name, c.LocationName, c.MissionDate, c.Notes, isNew: true) ?? ValidateKey(c.IdempotencyKey);
         if (error is not null)
             return ServiceResult<Created<MissionDto>>.Fail(ServiceError.Validation, error);
 
         const string operation = "mission.create";
-        var hash = RequestHash(c.Name!.Trim(), c.LocationName!.Trim(), c.MissionDate!.Value.ToString("yyyy-MM-dd"), c.Notes?.Trim() ?? "");
+        var name = NormalizeName(c.Name!);
+        var hash = RequestHash(name, c.LocationName!.Trim(), c.MissionDate!.Value.ToString("yyyy-MM-dd"), c.Notes?.Trim() ?? "");
         var replay = await ReplayAsync(actor, operation, c.IdempotencyKey, hash, id => GetMissionDtoAsync(actor, id, ct), ct);
         if (replay is not null)
             return replay;
+        // After the replay check, so a retry is replayed rather than refused; re-checked in case a same-key twin just committed.
+        if (await NameTakenAsync(name, null, ct))
+            return await ReplayAsync(actor, operation, c.IdempotencyKey, hash, id => GetMissionDtoAsync(actor, id, ct), ct)
+                   ?? ServiceResult<Created<MissionDto>>.Fail(ServiceError.Conflict, NameTakenMessage(name));
 
         var now = Now();
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -52,7 +57,7 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         {
             Id = Guid.NewGuid(),
             Code = OperationalCodes.Mission(sequence),
-            Name = c.Name.Trim(),
+            Name = name,
             LocationName = c.LocationName.Trim(),
             MissionDate = c.MissionDate.Value,
             Notes = string.IsNullOrWhiteSpace(c.Notes) ? null : c.Notes.Trim(),
@@ -130,7 +135,7 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         if (fail is not null)
             return fail;
 
-        var error = ValidateMissionFields(c.Name, c.LocationName, c.MissionDate, c.Notes);
+        var error = ValidateMissionFields(c.Name, c.LocationName, c.MissionDate, c.Notes, isNew: false);
         if (error is not null)
             return ServiceResult<MissionDto>.Fail(ServiceError.Validation, error);
         if (!TryParseVersion(c.ExpectedVersion, out var expected))
@@ -139,10 +144,14 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
             return ServiceResult<MissionDto>.Fail(ServiceError.InvalidState, $"A {mission.State} mission is read-only.");
         if (!expected.SequenceEqual(mission.RowVersion))
             return ServiceResult<MissionDto>.Stale(Version(mission.RowVersion));
+        // Only a real rename is checked, so a legacy duplicate stays editable under its own name.
+        var name = NormalizeName(c.Name!);
+        if (!string.Equals(name, NormalizeName(mission.Name), StringComparison.OrdinalIgnoreCase) && await NameTakenAsync(name, mission.Id, ct))
+            return ServiceResult<MissionDto>.Fail(ServiceError.Conflict, NameTakenMessage(name));
 
         var now = Now();
         db.Entry(mission).Property(m => m.RowVersion).OriginalValue = expected;
-        mission.Name = c.Name!.Trim();
+        mission.Name = name;
         mission.LocationName = c.LocationName!.Trim();
         mission.MissionDate = c.MissionDate!.Value;
         mission.Notes = string.IsNullOrWhiteSpace(c.Notes) ? null : c.Notes.Trim();
@@ -203,12 +212,14 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         if (fail is not null)
             return ServiceResult<Created<FlightDto>>.Fail(fail.Error, fail.Detail);
 
-        var error = ValidateNotes(c.Notes) ?? ValidateKey(c.IdempotencyKey);
+        var error = ValidateFlightName(c.Name) ?? ValidateNotes(c.Notes) ?? ValidateKey(c.IdempotencyKey);
         if (error is not null)
             return ServiceResult<Created<FlightDto>>.Fail(ServiceError.Validation, error);
 
         var operation = $"flight.create:{mission!.Code}";
-        var hash = RequestHash(mission.Code, c.Notes?.Trim() ?? "");
+        var flightName = FlightName(c.Name);
+        // Unnamed flights keep the pre-name hash, so receipts stored before the upgrade still replay.
+        var hash = flightName is null ? RequestHash(mission.Code, c.Notes?.Trim() ?? "") : RequestHash(mission.Code, c.Notes?.Trim() ?? "", flightName);
         var replay = await ReplayAsync(actor!, operation, c.IdempotencyKey, hash, id => GetFlightDtoAsync(actor!, id, ct), ct);
         if (replay is not null)
             return replay;
@@ -235,6 +246,7 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
             MissionId = mission.Id,
             FlightNo = flightNo,
             Code = OperationalCodes.Flight(mission.Code, flightNo),
+            Name = flightName,
             State = FlightState.Planned,
             Notes = string.IsNullOrWhiteSpace(c.Notes) ? null : c.Notes.Trim(),
             CapturedAtUtc = null, // set only from real capture evidence (BE-3)
@@ -291,7 +303,7 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         var (actor, flight, mission, fail) = await LoadFlightForWriteAsync(actorId, flightCode, ct);
         if (fail is not null)
             return fail;
-        var error = ValidateNotes(c.Notes);
+        var error = ValidateFlightName(c.Name) ?? ValidateNotes(c.Notes);
         if (error is not null)
             return ServiceResult<FlightDto>.Fail(ServiceError.Validation, error);
         if (!TryParseVersion(c.ExpectedVersion, out var expected))
@@ -303,6 +315,7 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
 
         var now = Now();
         db.Entry(flight).Property(f => f.RowVersion).OriginalValue = expected;
+        flight.Name = FlightName(c.Name); // PATCH replaces the details: omitting the name clears it, like notes
         flight.Notes = string.IsNullOrWhiteSpace(c.Notes) ? null : c.Notes.Trim();
         flight.UpdatedAtUtc = now;
         Audit(mission, flight.Id, "FLIGHT_UPDATED", actor!.Id, null, now);
@@ -429,10 +442,10 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
                           join u in db.Users on f.CreatedByUserId equals u.Id
                           select new
                           {
-                              f.Code, MissionCode = m.Code, f.FlightNo, f.State, f.Notes, f.CapturedAtUtc, Creator = u.PublicUid,
+                              f.Code, MissionCode = m.Code, f.FlightNo, f.Name, f.State, f.Notes, f.CapturedAtUtc, Creator = u.PublicUid,
                               f.CreatedAtUtc, f.UpdatedAtUtc, f.StateChangedAtUtc, f.RowVersion,
                           }).AsNoTracking().ToListAsync(ct);
-        return rows.Select(r => new FlightDto(r.Code, r.MissionCode, r.FlightNo, r.State.ToString(), r.Notes, r.CapturedAtUtc,
+        return rows.Select(r => new FlightDto(r.Code, r.MissionCode, r.FlightNo, r.Name, r.State.ToString(), r.Notes, r.CapturedAtUtc,
             r.Creator, r.CreatedAtUtc, r.UpdatedAtUtc, r.StateChangedAtUtc, Version(r.RowVersion))).ToList();
     }
 
@@ -513,17 +526,43 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
 
     private DateTime Now() => clock.GetUtcNow().UtcDateTime;
 
-    private string? ValidateMissionFields(string? name, string? location, DateOnly? date, string? notes)
+    /// <summary>A new mission may not start in the past (today allowed); edits keep the historical range so old missions stay editable.</summary>
+    private string? ValidateMissionFields(string? name, string? location, DateOnly? date, string? notes, bool isNew)
     {
-        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 200)
+        if (string.IsNullOrWhiteSpace(name) || NormalizeName(name).Length > 200)
             return "name is required (max 200 characters).";
         if (string.IsNullOrWhiteSpace(location) || location.Trim().Length > 200)
             return "locationName is required (max 200 characters).";
         var maxDate = DateOnly.FromDateTime(Now()).AddYears(1);
-        if (date is null || date < MinMissionDate || date > maxDate)
-            return $"missionDate is required and must be between {MinMissionDate:yyyy-MM-dd} and {maxDate:yyyy-MM-dd}.";
+        var minDate = isNew ? SriLankaToday() : MinMissionDate;
+        if (date is null || date < minDate || date > maxDate)
+            return isNew
+                ? $"missionDate is required and must be today or later (Sri Lanka date {minDate:yyyy-MM-dd}), up to {maxDate:yyyy-MM-dd}."
+                : $"missionDate is required and must be between {MinMissionDate:yyyy-MM-dd} and {maxDate:yyyy-MM-dd}.";
         return ValidateNotes(notes);
     }
+
+    // Sri Lanka has been on UTC+05:30 all year, without daylight saving, since 2006.
+    private DateOnly SriLankaToday() => DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromMinutes(330)).DateTime);
+
+    /// <summary>Trimmed, with runs of spaces, tabs or newlines collapsed to one space.</summary>
+    private static string NormalizeName(string name) => Whitespace().Replace(name.Trim(), " ");
+
+    /// <summary>Mission names are unique across the whole system: every unit and state, archived included, ignoring case.</summary>
+    // shortcut: check-then-insert can race when two people create the same name at the same instant, and legacy names keep
+    // their inner double spaces; add a unique index on a normalised name column once the legacy duplicates are resolved.
+    private Task<bool> NameTakenAsync(string name, Guid? exceptId, CancellationToken ct)
+    {
+        var key = name.ToLowerInvariant();
+        var missions = exceptId is { } id ? db.Missions.Where(m => m.Id != id) : db.Missions;
+        return missions.AnyAsync(m => m.Name.ToLower() == key, ct);
+    }
+
+    private static string NameTakenMessage(string name) => $"A mission named \"{name}\" already exists. Choose a different name.";
+
+    private static string? ValidateFlightName(string? name) => name is not null && name.Trim().Length > 100 ? "name is limited to 100 characters." : null;
+
+    private static string? FlightName(string? name) => string.IsNullOrWhiteSpace(name) ? null : name.Trim();
 
     private static string? ValidateNotes(string? notes) => notes is { Length: > 2000 } ? "notes is limited to 2000 characters." : null;
 
@@ -532,6 +571,9 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
 
     [GeneratedRegex("^[A-Za-z0-9_-]{8,64}$")]
     private static partial Regex KeyPattern();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex Whitespace();
 
     private static byte[] RequestHash(params string[] parts) => SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\u001f', parts)));
 

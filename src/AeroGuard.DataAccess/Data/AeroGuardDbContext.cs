@@ -134,6 +134,7 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             e.Property(x => x.Code).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
             e.HasIndex(x => x.Code).IsUnique();
             e.HasIndex(x => new { x.MissionId, x.FlightNo }).IsUnique();
+            e.Property(x => x.Name).HasMaxLength(100);
             e.Property(x => x.MissionId).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
             e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);
             e.Property(x => x.Notes).HasMaxLength(2000);

@@ -12,6 +12,8 @@ public class Flight
     public Guid MissionId { get; set; }
     public int FlightNo { get; set; }
     public required string Code { get; set; }
+    /// <summary>Optional display name (max 100). Not unique: several flights may share one name; Code stays the identity.</summary>
+    public string? Name { get; set; }
     public FlightState State { get; set; }
     public string? Notes { get; set; }
     public DateTime? CapturedAtUtc { get; set; }
