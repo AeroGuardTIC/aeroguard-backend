@@ -14,11 +14,14 @@ public record AnalysisAttemptDto(
 
 public record AnalysisItemDto(Guid Id, int Ordinal, Guid? MediaId, Guid? FrameId, string SourceSha256, IReadOnlyList<AnalysisAttemptDto> Attempts);
 
-/// <summary>States are PROVISIONAL internal values (S08 §08.4); they are not D33 image results.</summary>
+/// <summary>
+/// States are PROVISIONAL internal values (S08 §08.4); they are not D33 image results. Provenances lists the distinct
+/// engine provenances ("MOCK", "REAL") of the job's finished attempts, empty until one has run, so lists can label MOCK output.
+/// </summary>
 public record AnalysisJobDto(
     Guid Id, string FlightCode, string MissionCode, string SelectionMode, string State, int ItemCount,
     IReadOnlyDictionary<string, int> CurrentAttemptStates, string RequestedByPublicUid, DateTime CreatedAtUtc,
-    DateTime UpdatedAtUtc, IReadOnlyList<AnalysisItemDto>? Items);
+    DateTime UpdatedAtUtc, IReadOnlyList<AnalysisItemDto>? Items, IReadOnlyList<string> Provenances);
 
 /// <summary>A potential-risk detection; never a confirmed breeding site. Provenance MOCK is synthetic.</summary>
 public record DetectionDto(

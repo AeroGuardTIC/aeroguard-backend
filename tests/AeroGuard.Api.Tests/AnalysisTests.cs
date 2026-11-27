@@ -112,6 +112,7 @@ public class AnalysisJobTests(MockAiFactory factory) : AnalysisTestBase(factory)
 
         var job = await CreateJobAsync(owner, flight.Code, All);
         Assert.Equal("Queued", job.State);
+        Assert.Empty(job.Provenances); // nothing has run yet
         Assert.Equal(2, job.ItemCount);
         Assert.Equal(new[] { a.Id, b.Id }, job.Items!.Select(i => i.MediaId!.Value));
         Assert.All(job.Items!, i => Assert.Equal("Queued", Assert.Single(i.Attempts).State));
@@ -122,6 +123,9 @@ public class AnalysisJobTests(MockAiFactory factory) : AnalysisTestBase(factory)
 
         job = await GetJobAsync(owner, job.Id);
         Assert.Equal("Complete", job.State);
+        Assert.Equal(["MOCK"], job.Provenances);
+        var listed = await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/flights/{flight.Code}/ai-jobs")).Content.ReadFromJsonAsync<List<AnalysisJobDto>>();
+        Assert.Equal(["MOCK"], Assert.Single(listed!).Provenances); // the list labels MOCK output without loading items
         Assert.Equal(2, job.Items!.Count);
         Assert.All(job.Items!, i =>
         {
