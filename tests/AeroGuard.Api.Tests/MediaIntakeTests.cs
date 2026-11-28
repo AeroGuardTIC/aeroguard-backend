@@ -55,11 +55,11 @@ public abstract class MediaTestBase(AeroGuardApiFactory factory)
         return await Client.SendAsync(request);
     }
 
-    /// <summary>Owner PHI with an Active mission and one Planned flight.</summary>
-    protected async Task<(Session Owner, TestUser OwnerUser, MissionDto Mission, FlightDto Flight)> ArrangeFlightAsync(string? unitCode = null)
+    /// <summary>Owner (PHI unless stated) with an Active mission and one Planned flight.</summary>
+    protected async Task<(Session Owner, TestUser OwnerUser, MissionDto Mission, FlightDto Flight)> ArrangeFlightAsync(string? unitCode = null, string role = RoleKeys.Phi)
     {
         await Factory.EnsureSeededAsync();
-        var user = await Factory.CreateUserAsync(RoleKeys.Phi, unitCode: unitCode ?? AeroGuardApiFactory.Unit);
+        var user = await Factory.CreateUserAsync(role, unitCode: unitCode ?? AeroGuardApiFactory.Unit);
         var owner = await LoginAsync(user);
         var created = await SendAsync(owner, HttpMethod.Post, "/api/v1/missions",
             new { name = AeroGuardApiFactory.UniqueName("Synthetic media mission"), locationName = "Synthetic ward", missionDate = AeroGuardApiFactory.FutureMissionDate });
@@ -152,6 +152,16 @@ public class MediaIntakeTests(AeroGuardApiFactory factory) : MediaTestBase(facto
 
         var list = await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/flights/{flight.Code}/media")).Content.ReadFromJsonAsync<List<MediaDto>>();
         Assert.Empty(list!);
+    }
+
+    [Fact]
+    public async Task Sphi_mission_owner_uploads_evidence_to_its_own_flight() // C-01
+    {
+        var (owner, _, _, flight) = await ArrangeFlightAsync(role: RoleKeys.Sphi);
+
+        Assert.Equal(HttpStatusCode.Created, (await UploadAsync(owner, flight.Code, SyntheticMedia.Png(31), "sphi.png")).StatusCode);
+        var list = await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/flights/{flight.Code}/media")).Content.ReadFromJsonAsync<List<MediaDto>>();
+        Assert.Single(list!);
     }
 
     [Fact]
