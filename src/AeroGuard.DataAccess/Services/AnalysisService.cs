@@ -334,8 +334,10 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
                     i.Id, i.Ordinal, i.MediaAssetId, i.VideoFrameId, Convert.ToHexString(i.SourceSha256).ToLowerInvariant(),
                     mine.Where(a => a.JobItemId == i.Id).OrderBy(a => a.AttemptNumber).Select(ToDto).ToList())).ToList()
                 : null;
+            var provenances = mine.Where(a => a.Provenance is not null).Select(a => Wire(a.Provenance!.Value))
+                .Distinct().Order(StringComparer.Ordinal).ToList();
             return new AnalysisJobDto(j.Job.Id, j.FlightCode, j.MissionCode, j.Job.SelectionMode.ToString().ToUpperInvariant(),
-                state.ToString(), j.Job.ItemCount, latestStates, j.PublicUid, j.Job.CreatedAtUtc, j.Job.UpdatedAtUtc, itemDtos);
+                state.ToString(), j.Job.ItemCount, latestStates, j.PublicUid, j.Job.CreatedAtUtc, j.Job.UpdatedAtUtc, itemDtos, provenances);
         }).ToList();
     }
 
