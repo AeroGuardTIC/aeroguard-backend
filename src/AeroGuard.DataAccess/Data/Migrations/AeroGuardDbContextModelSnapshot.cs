@@ -536,6 +536,10 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.Property<Guid>("MissionId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("Name")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
                     b.Property<string>("Notes")
                         .HasMaxLength(2000)
                         .HasColumnType("nvarchar(2000)");

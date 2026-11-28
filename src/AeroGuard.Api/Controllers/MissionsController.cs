@@ -9,7 +9,7 @@ namespace AeroGuard.Api.Controllers;
 
 public record MissionRequest(string? Name, string? LocationName, DateOnly? MissionDate, string? Notes, string? ExpectedVersion);
 public record TransitionRequest(string? TargetState, string? Reason, string? ExpectedVersion);
-public record FlightRequest(string? Notes, string? ExpectedVersion);
+public record FlightRequest(string? Name, string? Notes, string? ExpectedVersion);
 
 /// <summary>Operational endpoints: SPH and PHI only. SUPER_ADMIN is account-only and receives 403.</summary>
 [ApiController]
@@ -62,7 +62,7 @@ public class MissionsController(IMissionService missions) : ControllerBase
     [HttpPost("{code}/flights")]
     public async Task<IActionResult> CreateFlight(string code, FlightRequest request, [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey, CancellationToken ct)
     {
-        var result = await missions.CreateFlightAsync(User.GetUserId(), code, new CreateFlightCommand(request.Notes, idempotencyKey), ct);
+        var result = await missions.CreateFlightAsync(User.GetUserId(), code, new CreateFlightCommand(request.Name, request.Notes, idempotencyKey), ct);
         if (!result.Succeeded)
             return ApiProblems.From(result);
         var (flight, replayed) = (result.Value!.Value, result.Value.Replayed);
@@ -92,7 +92,7 @@ public class FlightsController(IMissionService missions) : ControllerBase
     [HttpPatch("{code}")]
     public async Task<IActionResult> Update(string code, FlightRequest request, CancellationToken ct)
     {
-        var result = await missions.UpdateFlightAsync(User.GetUserId(), code, new UpdateFlightCommand(request.Notes, request.ExpectedVersion), ct);
+        var result = await missions.UpdateFlightAsync(User.GetUserId(), code, new UpdateFlightCommand(request.Name, request.Notes, request.ExpectedVersion), ct);
         return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
     }
 

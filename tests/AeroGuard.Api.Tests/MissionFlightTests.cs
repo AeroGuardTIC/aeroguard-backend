@@ -32,10 +32,11 @@ public class MissionFlightTests(AeroGuardApiFactory factory) : IClassFixture<Aer
         return await _client.SendAsync(request);
     }
 
-    private static object NewMission(string name = "Synthetic drain survey") =>
-        new { name, locationName = "Synthetic ward 3", missionDate = "2026-11-10", notes = "test-owned" };
+    private static object NewMission(string? name = null, string? date = null) =>
+        new { name = name ?? AeroGuardApiFactory.UniqueName("Synthetic drain survey"), locationName = "Synthetic ward 3",
+              missionDate = date ?? AeroGuardApiFactory.FutureMissionDate, notes = "test-owned" };
 
-    private async Task<MissionDto> CreateMissionAsync(Session s, string name = "Synthetic drain survey")
+    private async Task<MissionDto> CreateMissionAsync(Session s, string? name = null)
     {
         var response = await SendAsync(s, HttpMethod.Post, "/api/v1/missions", NewMission(name));
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
@@ -214,7 +215,7 @@ public class MissionFlightTests(AeroGuardApiFactory factory) : IClassFixture<Aer
 
         var responses = await Task.WhenAll(Enumerable.Range(0, 2).Select(i =>
             SendAsync(s, HttpMethod.Patch, $"/api/v1/missions/{mission.Code}",
-                new { name = $"Edit {i}", locationName = "Ward", missionDate = "2026-11-11", expectedVersion = mission.Version })));
+                new { name = AeroGuardApiFactory.UniqueName($"Edit {i}"), locationName = "Ward", missionDate = "2026-11-11", expectedVersion = mission.Version })));
 
         Assert.Single(responses, r => r.StatusCode == HttpStatusCode.OK);
         var loser = Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Conflict);
@@ -246,10 +247,11 @@ public class MissionFlightTests(AeroGuardApiFactory factory) : IClassFixture<Aer
         await factory.EnsureSeededAsync();
         var s = await LoginAsync(await factory.CreateUserAsync(RoleKeys.Phi));
         var key = $"k-{Guid.NewGuid():N}";
+        var name = AeroGuardApiFactory.UniqueName("Idempotent mission");
 
-        var first = await SendAsync(s, HttpMethod.Post, "/api/v1/missions", NewMission("Idempotent mission"), key);
-        var replay = await SendAsync(s, HttpMethod.Post, "/api/v1/missions", NewMission("Idempotent mission"), key);
-        var different = await SendAsync(s, HttpMethod.Post, "/api/v1/missions", NewMission("Different body"), key);
+        var first = await SendAsync(s, HttpMethod.Post, "/api/v1/missions", NewMission(name), key);
+        var replay = await SendAsync(s, HttpMethod.Post, "/api/v1/missions", NewMission(name), key);
+        var different = await SendAsync(s, HttpMethod.Post, "/api/v1/missions", NewMission(AeroGuardApiFactory.UniqueName("Different body")), key);
 
         Assert.Equal(HttpStatusCode.Created, first.StatusCode);
         Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
@@ -259,8 +261,9 @@ public class MissionFlightTests(AeroGuardApiFactory factory) : IClassFixture<Aer
 
         // Concurrent duplicates with one key create exactly one mission.
         var raceKey = $"r-{Guid.NewGuid():N}";
+        var raceName = AeroGuardApiFactory.UniqueName("Race mission"); // same key + same name: replayed, never a duplicate-name 409
         var race = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ =>
-            SendAsync(s, HttpMethod.Post, "/api/v1/missions", NewMission("Race mission"), raceKey)));
+            SendAsync(s, HttpMethod.Post, "/api/v1/missions", NewMission(raceName), raceKey)));
         Assert.All(race, r => Assert.True(r.StatusCode is HttpStatusCode.Created or HttpStatusCode.OK));
         var raceCodes = (await Task.WhenAll(race.Select(r => r.Content.ReadFromJsonAsync<MissionDto>()))).Select(m => m!.Code).Distinct().ToList();
         Assert.Single(raceCodes);
@@ -304,5 +307,97 @@ public class MissionFlightTests(AeroGuardApiFactory factory) : IClassFixture<Aer
         var delete = await Assert.ThrowsAnyAsync<Exception>(() =>
             db.Database.ExecuteSqlAsync($"DELETE FROM dbo.OperationalAuditEvents WHERE MissionId = {missionId}"));
         Assert.Contains("append-only", delete.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // ---- 24 Nov 2026, Abi's approved UI/UX items 6-8 ----
+
+    private static string SriLankaToday() => DateOnly.FromDateTime(DateTime.UtcNow.AddMinutes(330)).ToString("yyyy-MM-dd");
+
+    [Fact]
+    public async Task New_mission_date_must_be_today_or_later_in_Sri_Lanka_but_old_missions_stay_editable()
+    {
+        await factory.EnsureSeededAsync();
+        var s = await LoginAsync(await factory.CreateUserAsync(RoleKeys.Phi));
+        var yesterday = DateOnly.FromDateTime(DateTime.UtcNow.AddMinutes(330).AddDays(-1)).ToString("yyyy-MM-dd");
+
+        var past = await SendAsync(s, HttpMethod.Post, "/api/v1/missions", NewMission(date: yesterday));
+        Assert.Equal(HttpStatusCode.BadRequest, past.StatusCode);
+        Assert.Equal("VALIDATION_FAILED", await AuthEndpointTests.CodeAsync(past));
+        Assert.Equal(HttpStatusCode.Created, (await SendAsync(s, HttpMethod.Post, "/api/v1/missions", NewMission(date: SriLankaToday()))).StatusCode);
+
+        // A mission whose date is already history can still be edited, keeping that date.
+        var mission = await CreateMissionAsync(s);
+        await factory.SetMissionLegacyAsync(mission.Code, date: new DateOnly(2026, 11, 1));
+        mission = await GetMissionAsync(s, mission.Code);
+        var edit = await SendAsync(s, HttpMethod.Patch, $"/api/v1/missions/{mission.Code}",
+            new { name = mission.Name, locationName = "Ward 9", missionDate = "2026-11-01", notes = "edited later", expectedVersion = mission.Version });
+        Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
+        Assert.Equal(new DateOnly(2026, 11, 1), (await edit.Content.ReadFromJsonAsync<MissionDto>())!.MissionDate);
+    }
+
+    [Fact]
+    public async Task Mission_names_are_unique_system_wide_ignoring_case_and_extra_spaces_on_create_and_rename()
+    {
+        await factory.EnsureSeededAsync();
+        var otherUnit = await factory.CreateUnitAsync();
+        var owner = await LoginAsync(await factory.CreateUserAsync(RoleKeys.Phi));
+        var stranger = await LoginAsync(await factory.CreateUserAsync(RoleKeys.Phi, unitCode: otherUnit));
+        var name = AeroGuardApiFactory.UniqueName("Canal survey");
+        var first = await CreateMissionAsync(owner, "  " + name.Replace(" ", "   ") + " ");
+        Assert.Equal(name, first.Name); // stored trimmed, inner spaces collapsed
+
+        // Another unit, other case, extra spaces: still the same name.
+        var dup = await SendAsync(stranger, HttpMethod.Post, "/api/v1/missions", NewMission(" " + name.ToUpperInvariant().Replace(" ", "  ")));
+        Assert.Equal(HttpStatusCode.Conflict, dup.StatusCode);
+        Assert.Equal("CONFLICT", await AuthEndpointTests.CodeAsync(dup));
+
+        // Archived missions count too.
+        await factory.SetMissionStateAsync(first.Code, MissionState.Archived);
+        Assert.Equal(HttpStatusCode.Conflict, (await SendAsync(owner, HttpMethod.Post, "/api/v1/missions", NewMission(name))).StatusCode);
+
+        // Rename onto a taken name is refused; a case-only change of the own name is allowed.
+        var second = await CreateMissionAsync(owner);
+        var rename = await SendAsync(owner, HttpMethod.Patch, $"/api/v1/missions/{second.Code}",
+            new { name = name.ToLowerInvariant(), locationName = "x", missionDate = second.MissionDate, expectedVersion = second.Version });
+        Assert.Equal(HttpStatusCode.Conflict, rename.StatusCode);
+        Assert.Equal("CONFLICT", await AuthEndpointTests.CodeAsync(rename));
+        var recase = await SendAsync(owner, HttpMethod.Patch, $"/api/v1/missions/{second.Code}",
+            new { name = second.Name.ToUpperInvariant(), locationName = "x", missionDate = second.MissionDate, expectedVersion = second.Version });
+        Assert.Equal(HttpStatusCode.OK, recase.StatusCode);
+
+        // A legacy duplicate (created before the rule) keeps its data and stays editable under its own name.
+        var legacy = await CreateMissionAsync(owner);
+        await factory.SetMissionLegacyAsync(legacy.Code, name: name);
+        legacy = await GetMissionAsync(owner, legacy.Code);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(owner, HttpMethod.Patch, $"/api/v1/missions/{legacy.Code}",
+            new { name = legacy.Name, locationName = "Legacy ward", missionDate = legacy.MissionDate, expectedVersion = legacy.Version })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Flight_name_is_optional_trimmed_limited_to_100_and_may_repeat()
+    {
+        await factory.EnsureSeededAsync();
+        var s = await LoginAsync(await factory.CreateUserAsync(RoleKeys.Phi));
+        var mission = await TransitionAsync(s, await CreateMissionAsync(s), "Active");
+        async Task<HttpResponseMessage> Create(object body) => await SendAsync(s, HttpMethod.Post, $"/api/v1/missions/{mission.Code}/flights", body);
+
+        var named = await Create(new { name = "  Morning canal run ", notes = "n" });
+        var again = await Create(new { name = "Morning canal run" });
+        var unnamed = await Create(new { notes = "no name" });
+        var tooLong = await Create(new { name = new string('x', 101) });
+
+        Assert.Equal(HttpStatusCode.Created, named.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, again.StatusCode); // duplicate flight names are allowed
+        Assert.Equal(HttpStatusCode.Created, unnamed.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+        var flights = (await (await SendAsync(s, HttpMethod.Get, $"/api/v1/missions/{mission.Code}/flights")).Content.ReadFromJsonAsync<List<FlightDto>>())!;
+        Assert.Equal(["Morning canal run", "Morning canal run", null], flights.Select(f => f.Name));
+        Assert.Equal(3, flights.Select(f => f.Code).Distinct().Count()); // the code stays the unique identity
+
+        // The details PATCH sets the name like the notes.
+        var f1 = flights[0];
+        var patched = await SendAsync(s, HttpMethod.Patch, $"/api/v1/flights/{f1.Code}", new { name = "Evening run", notes = "n", expectedVersion = f1.Version });
+        Assert.Equal(HttpStatusCode.OK, patched.StatusCode);
+        Assert.Equal("Evening run", (await patched.Content.ReadFromJsonAsync<FlightDto>())!.Name);
     }
 }

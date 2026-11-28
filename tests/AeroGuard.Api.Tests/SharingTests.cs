@@ -78,7 +78,7 @@ public class SharingTests(MockAiFactory factory) : AnalysisTestBase(factory), IC
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(g, HttpMethod.Post, $"/api/v1/detections/{a.DetectionId}/reviews", new { verdict = "CORRECT", expectedVersion = 0 })).StatusCode);
         var m = (await MissionAsync(g, a.Mission.Code))!;
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(g, HttpMethod.Patch, $"/api/v1/missions/{m.Code}",
-            new { name = "Edited by editor", locationName = m.LocationName, missionDate = m.MissionDate, expectedVersion = m.Version })).StatusCode);
+            new { name = AeroGuardApiFactory.UniqueName("Edited by editor"), locationName = m.LocationName, missionDate = m.MissionDate, expectedVersion = m.Version })).StatusCode);
         // Never: state changes, reports, sharing (S06 §06.3/06.6, D15).
         m = (await MissionAsync(g, a.Mission.Code))!;
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(g, HttpMethod.Post, $"/api/v1/missions/{m.Code}/transitions",

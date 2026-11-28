@@ -59,12 +59,13 @@ public class DashboardTests(MockAiFactory factory) : AnalysisTestBase(factory), 
     public async Task Date_filter_applies_to_mission_date_and_rejects_inverted_ranges()
     {
         var unit = await Factory.CreateUnitAsync();
-        var (owner, _, _, _) = await ArrangeFlightAsync(unit); // mission date 2026-11-12
-        Assert.Equal(1, (await DashboardAsync(owner, "?from=2026-11-12&to=2026-11-12")).MissionsByState["Active"]);
-        Assert.Equal(0, (await DashboardAsync(owner, "?from=2026-11-13")).MissionsByState["Active"]);
-        Assert.Equal(0, (await DashboardAsync(owner, "?to=2026-11-11")).FlightsByState["Planned"]);
+        var (owner, _, mission, _) = await ArrangeFlightAsync(unit); // mission date: a week ahead (no past dates on create)
+        string Day(int offset) => mission.MissionDate.AddDays(offset).ToString("yyyy-MM-dd");
+        Assert.Equal(1, (await DashboardAsync(owner, $"?from={Day(0)}&to={Day(0)}")).MissionsByState["Active"]);
+        Assert.Equal(0, (await DashboardAsync(owner, $"?from={Day(1)}")).MissionsByState["Active"]);
+        Assert.Equal(0, (await DashboardAsync(owner, $"?to={Day(-1)}")).FlightsByState["Planned"]);
 
-        var inverted = await SendAsync(owner, HttpMethod.Get, "/api/v1/dashboard?from=2026-11-13&to=2026-11-12");
+        var inverted = await SendAsync(owner, HttpMethod.Get, $"/api/v1/dashboard?from={Day(1)}&to={Day(0)}");
         Assert.Equal(HttpStatusCode.BadRequest, inverted.StatusCode);
         Assert.Equal("VALIDATION_FAILED", await CodeAsync(inverted));
     }
@@ -73,7 +74,7 @@ public class DashboardTests(MockAiFactory factory) : AnalysisTestBase(factory), 
     public async Task Mission_and_same_name_filters_scope_every_panel_and_reanalysis_is_not_double_counted()
     {
         var unit = await Factory.CreateUnitAsync();
-        var (ownerA, _, missionA, flightA) = await ArrangeFlightAsync(unit);   // both missions are named "Synthetic media mission"
+        var (ownerA, _, missionA, flightA) = await ArrangeFlightAsync(unit);   // mission names are unique (24 Nov), so a name selects one mission
         var (ownerB, _, missionB, flightB) = await ArrangeFlightAsync(unit);
         await UploadPngAsync(ownerA, flightA.Code, 61);
         await UploadPngAsync(ownerB, flightB.Code, 62);
@@ -100,9 +101,9 @@ public class DashboardTests(MockAiFactory factory) : AnalysisTestBase(factory), 
         Assert.Contains(one.RecentActivity, e => e.Action == "AI_JOB_CREATED");
         Assert.DoesNotContain(one.RecentActivity, e => e.Action.StartsWith("AI_ATTEMPT_"));
 
-        var group = await DashboardAsync(sphi, "?missionName=" + Uri.EscapeDataString("  SYNTHETIC media mission "));
-        Assert.Equal(2, group.SelectedMissions.Count);
-        Assert.Equal(2, group.Images);
+        var byName = await DashboardAsync(sphi, "?missionName=" + Uri.EscapeDataString("  " + missionA.Name.ToUpperInvariant() + " "));
+        Assert.Equal([missionA.Code], byName.SelectedMissions.Select(m => m.Code)); // trimmed, case-insensitive
+        Assert.Equal(1, byName.Images);
 
         // Review outcomes follow the current findings.
         var dets = await DetectionsAsync(ownerA, second.Id);
