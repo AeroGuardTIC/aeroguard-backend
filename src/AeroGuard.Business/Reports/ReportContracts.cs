@@ -31,9 +31,9 @@ public interface IReportService
 }
 
 /// <summary>
-/// Inspection readiness (S10 §10.3, report V1 choices of 2026-11-21). FINAL is blocked by anything not yet analysed,
-/// an unreviewed or UNSURE detection, or an open dispute. A technical FAILURE is disclosed, not a blocker on its own
-/// (§10.3 D35 row; "FAILED never means no detection"). V1 deviates from D35: there is no image-level review yet.
+/// Inspection readiness (S10 §10.3, report V1 choices of 2026-11-21, C-04 decisions 4.2/4.3 of 27 Nov). FINAL is blocked by
+/// anything not yet analysed, an unreviewed or UNSURE detection, an open dispute, an AI or frame-extraction failure, a flight
+/// without evidence, or MOCK output (MOCK is DRAFT only). V1 deviates from D35: there is no image-level review yet (C-04 4.1).
 /// </summary>
 public static class ReportReadiness
 {
@@ -52,11 +52,14 @@ public static class ReportReadiness
         Block(c.DetectionsUnsure > 0, "UNSURE", $"{c.DetectionsUnsure} finding(s) are marked UNSURE; the reviewer must record a definite verdict.");
         Block(c.OpenDisputes > 0, "OPEN_DISPUTE", $"{c.OpenDisputes} reviewer dispute(s) are waiting for an SPHI.");
 
-        Disclose(c.SourcesFailed > 0, "AI_FAILED", $"{c.SourcesFailed} image(s)/frame(s) failed technical processing. A failure is not a 'no detection' result.");
-        Disclose(c.VideosExtractionFailed > 0, "FRAMES_FAILED", $"{c.VideosExtractionFailed} video(s) could not be split into frames and were not analysed.");
-        Disclose(c.FlightsWithoutEvidence > 0, "EMPTY_FLIGHT", $"{c.FlightsWithoutEvidence} flight(s) have no uploaded evidence.");
+        // C-04 4.2 (Abi, 27 Nov): technical failures and flights without evidence block an operational FINAL.
+        Block(c.SourcesFailed > 0, "AI_FAILED", $"{c.SourcesFailed} image(s)/frame(s) failed technical processing; re-run them successfully before a FINAL. A failure is not a 'no detection' result.");
+        Block(c.VideosExtractionFailed > 0, "FRAMES_FAILED", $"{c.VideosExtractionFailed} video(s) could not be split into frames and were not analysed.");
+        Block(c.FlightsWithoutEvidence > 0, "EMPTY_FLIGHT", $"{c.FlightsWithoutEvidence} flight(s) have no uploaded evidence.");
+        // C-04 4.3: MOCK output never reaches FINAL; it allows only a watermarked DRAFT for demonstration.
+        Block(c.MockSources > 0, "MOCK", "AI results are SYNTHETIC MOCK output, not AI inference: only a DRAFT (demonstration only) can be generated.");
+
         Disclose(c.SourcesWithoutBoxes > 0, "NO_BOXES", $"{c.SourcesWithoutBoxes} analysed image(s)/frame(s) had no AI box. This does not certify the absence of mosquito risk.");
-        Disclose(c.MockSources > 0, "MOCK", "AI results are SYNTHETIC MOCK output, not AI inference. The report is watermarked and is not for official use.");
         disclosures.Add(new("D35_V1", "Image-level human review is not built yet: readiness checks detection-level reviews only (report V1)."));
         return (blockers, disclosures);
     }

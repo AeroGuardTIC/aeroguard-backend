@@ -43,14 +43,14 @@ public class ReportTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
     }
 
     [Fact]
-    public async Task Draft_is_always_possible_FINAL_waits_for_every_review_and_versions_are_immutable_PDFs()
+    public async Task Draft_is_always_possible_MOCK_never_reaches_FINAL_and_versions_are_immutable_PDFs()
     {
         var (owner, mission, _, detections) = await ArrangeAsync();
         var before = await ReadinessAsync(owner, mission.Code);
         Assert.True(before.CanGenerateDraft);
         Assert.False(before.CanGenerateFinal);
         Assert.Contains(before.Blockers, b => b.Code == "NOT_REVIEWED");
-        Assert.Contains(before.Disclosures, d => d.Code == "MOCK");
+        Assert.Contains(before.Blockers, b => b.Code == "MOCK");   // C-04 4.3
         Assert.Contains(before.Disclosures, d => d.Code == "D35_V1");
 
         var refused = await GenerateAsync(owner, mission.Code, "FINAL");
@@ -71,14 +71,16 @@ public class ReportTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
         Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
         Assert.Equal(d1.Sha256, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
 
+        // Every finding reviewed: MOCK is the only blocker left, and the backend still refuses FINAL (C-04 4.3).
         await ReviewAllAsync(owner, detections);
-        var ready = await ReadinessAsync(owner, mission.Code);
-        Assert.True(ready.CanGenerateFinal);
-        Assert.Empty(ready.Blockers);
-        var final = await GenerateAsync(owner, mission.Code, "FINAL");
-        Assert.Equal(HttpStatusCode.Created, final.StatusCode);
-        var f2 = (await final.Content.ReadFromJsonAsync<ReportDto>())!;
-        Assert.Equal((2, "FINAL"), (f2.VersionNo, f2.Kind));
+        var reviewed = await ReadinessAsync(owner, mission.Code);
+        Assert.False(reviewed.CanGenerateFinal);
+        Assert.Equal(["MOCK"], reviewed.Blockers.Select(b => b.Code));
+        Assert.Equal(HttpStatusCode.Conflict, (await GenerateAsync(owner, mission.Code, "FINAL")).StatusCode);
+        var draft2 = await GenerateAsync(owner, mission.Code, "DRAFT");
+        Assert.Equal(HttpStatusCode.Created, draft2.StatusCode);
+        var f2 = (await draft2.Content.ReadFromJsonAsync<ReportDto>())!;
+        Assert.Equal((2, "DRAFT", true), (f2.VersionNo, f2.Kind, f2.ContainsMock));
 
         var list = (await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/missions/{mission.Code}/reports")).Content.ReadFromJsonAsync<List<ReportDto>>())!;
         Assert.Equal([2, 1], list.Select(r => r.VersionNo));
@@ -107,15 +109,14 @@ public class ReportTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
     }
 
     [Fact]
-    public async Task A_failed_item_is_disclosed_not_a_FINAL_blocker()
+    public async Task A_failed_item_blocks_FINAL() // C-04 4.2 (was a disclosure in report V1)
     {
         var (owner, mission, flight, detections) = await ArrangeAsync(failedItem: true);
         await ReviewAllAsync(owner, detections);
         var r = await ReadinessAsync(owner, mission.Code);
         Assert.Equal(1, r.Counts.SourcesFailed);
-        Assert.Contains(r.Disclosures, d => d.Code == "AI_FAILED");
-        Assert.Empty(r.Blockers);
-        Assert.Equal(HttpStatusCode.Created, (await GenerateAsync(owner, mission.Code, "FINAL")).StatusCode);
+        Assert.Contains(r.Blockers, b => b.Code == "AI_FAILED");
+        Assert.Equal(HttpStatusCode.Conflict, (await GenerateAsync(owner, mission.Code, "FINAL")).StatusCode);
         // The flight lifecycle still does not advance on a failed item (S07).
         var f = (await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/flights/{flight.Code}")).Content.ReadFromJsonAsync<FlightDto>())!;
         Assert.Equal("Uploaded", f.State);
@@ -154,5 +155,67 @@ public class ReportTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
         var closed = await GenerateAsync(owner, mission.Code, "DRAFT");
         Assert.Equal(HttpStatusCode.Conflict, closed.StatusCode);
         Assert.False((await ReadinessAsync(owner, mission.Code)).CanGenerate);
+    }
+}
+
+/// <summary>C-04 4.2/4.3: the FINAL path needs non-MOCK output. A SYNTHETIC scripted double labelled REAL stands in for a
+/// real engine here (gating only; no model runs and nothing here claims real AI results).</summary>
+public class ReportFinalTests : AnalysisTestBase, IClassFixture<ScriptedAiFactory>
+{
+    public ReportFinalTests(ScriptedAiFactory factory) : base(factory)
+    {
+        factory.Adapter.Provenance = Models.Enums.InferenceProvenance.Real;
+        factory.Adapter.Behavior = _ => Task.FromResult(new Business.Analysis.InferenceResult(
+            [new Business.Analysis.InferenceDetection(0, 0, "fixture-class", 0.9, 1, 1, 9, 9)], null, null));
+    }
+
+    private async Task<ReportReadinessDto> ReadinessAsync(Session s, string mission) =>
+        (await (await SendAsync(s, HttpMethod.Get, $"/api/v1/missions/{mission}/reports/readiness")).Content.ReadFromJsonAsync<ReportReadinessDto>())!;
+
+    private Task<HttpResponseMessage> GenerateAsync(Session s, string mission, string kind) =>
+        SendAsync(s, HttpMethod.Post, $"/api/v1/missions/{mission}/reports", new { kind });
+
+    [Fact]
+    public async Task Reviewed_non_MOCK_evidence_reaches_FINAL_and_a_flight_without_evidence_blocks_it_again()
+    {
+        var (owner, _, mission, flight) = await ArrangeFlightAsync();
+        await UploadPngAsync(owner, flight.Code, 111, 80, 60);
+        var job = await CreateJobAsync(owner, flight.Code, All);
+        await DrainAsync(job.Id);
+        foreach (var d in await DetectionsAsync(owner, job.Id))
+            Assert.Equal(HttpStatusCode.OK, (await SendAsync(owner, HttpMethod.Post, $"/api/v1/detections/{d.Id}/reviews", new { verdict = "CORRECT", expectedVersion = 0 })).StatusCode);
+
+        var ready = await ReadinessAsync(owner, mission.Code);
+        Assert.True(ready.CanGenerateFinal);
+        Assert.Empty(ready.Blockers);
+        var final = await GenerateAsync(owner, mission.Code, "FINAL");
+        Assert.Equal(HttpStatusCode.Created, final.StatusCode);
+        var f = (await final.Content.ReadFromJsonAsync<ReportDto>())!;
+        Assert.Equal(("FINAL", false), (f.Kind, f.ContainsMock));
+
+        // C-04 4.2: a new flight with no evidence blocks the next FINAL.
+        Assert.Equal(HttpStatusCode.Created, (await SendAsync(owner, HttpMethod.Post, $"/api/v1/missions/{mission.Code}/flights", new { notes = "no evidence yet" })).StatusCode);
+        var blocked = await ReadinessAsync(owner, mission.Code);
+        Assert.Equal(["EMPTY_FLIGHT"], blocked.Blockers.Select(b => b.Code));
+        Assert.Equal(HttpStatusCode.Conflict, (await GenerateAsync(owner, mission.Code, "FINAL")).StatusCode);
+    }
+}
+
+/// <summary>C-04 4.2/4.3 rule table, on the production ReportReadiness.Evaluate (no database).</summary>
+public class ReportReadinessRuleTests
+{
+    private static ReadinessCounts Counts(int failed = 0, int framesFailed = 0, int emptyFlights = 0, int mock = 0, int noBoxes = 0) =>
+        new(Flights: 1 + emptyFlights, FlightsWithoutEvidence: emptyFlights, Sources: 2, SourcesAnalysed: 2 - failed, SourcesFailed: failed,
+            SourcesInProgress: 0, SourcesNotAnalysed: 0, SourcesWithoutBoxes: noBoxes, VideosExtracting: 0, VideosExtractionFailed: framesFailed,
+            Detections: 1, DetectionsResolved: 1, DetectionsNotReviewed: 0, DetectionsUnsure: 0, OpenDisputes: 0,
+            MockDetections: mock, RealDetections: 1 - mock, MockSources: mock);
+
+    [Fact]
+    public void Failures_empty_flights_and_MOCK_block_FINAL_while_no_box_frames_stay_disclosed()
+    {
+        Assert.Empty(ReportReadiness.Evaluate(Counts()).Blockers);
+        var (blockers, disclosures) = ReportReadiness.Evaluate(Counts(failed: 1, framesFailed: 1, emptyFlights: 1, mock: 1, noBoxes: 1));
+        Assert.Equal(["AI_FAILED", "FRAMES_FAILED", "EMPTY_FLIGHT", "MOCK"], blockers.Select(b => b.Code));
+        Assert.Equal(["NO_BOXES", "D35_V1"], disclosures.Select(d => d.Code));
     }
 }

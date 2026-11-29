@@ -63,14 +63,13 @@ internal static class InspectionPdf
             page.Margin(32);
             page.DefaultTextStyle(t => t.FontSize(9.5f).FontColor(Ink));
 
-            // Behind all content: the AG monogram (pre-faded to ~6.5% in the asset). MOCK keeps its diagonal watermark here too.
-            page.Background().Layers(l =>
-            {
-                l.PrimaryLayer().AlignCenter().AlignMiddle().Width(300).Image(watermark).FitWidth();
-                if (s.ContainsMock)
-                    l.Layer().AlignCenter().AlignMiddle().Rotate(-35)
-                        .Text("SYNTHETIC MOCK\nNOT AI · NOT FOR OFFICIAL USE").AlignCenter().FontSize(26).Bold().FontColor("#40C62828");
-            });
+            // Behind all content: the AG monogram (pre-faded to ~6.5% in the asset).
+            page.Background().AlignCenter().AlignMiddle().Width(300).Image(watermark).FitWidth();
+            // C-04 4.3: MOCK output gets an unmistakable diagonal watermark OVER the content, translucent so the content stays
+            // readable; in the background, opaque panels hid it on the cover page (29 Nov visual check).
+            if (s.ContainsMock)
+                page.Foreground().AlignCenter().AlignMiddle().Rotate(-35)
+                    .Text("DRAFT / DEMONSTRATION ONLY\nSYNTHETIC MOCK · NOT AI").AlignCenter().FontSize(26).Bold().FontColor("#40C62828");
 
             page.Header().Column(h =>
             {

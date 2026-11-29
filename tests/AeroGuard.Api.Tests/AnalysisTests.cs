@@ -41,7 +41,7 @@ public class ScriptedInferenceAdapter : IAiInferenceAdapter
 {
     public Func<InferenceRequest, Task<InferenceResult>> Behavior { get; set; } = _ => Task.FromResult(new InferenceResult([], null, null));
     public string EngineName => "scripted-test-double";
-    public InferenceProvenance Provenance => InferenceProvenance.Mock;
+    public InferenceProvenance Provenance { get; set; } = InferenceProvenance.Mock;   // Real only to exercise FINAL gating; still a synthetic double
     public bool IsAvailable => true;
     public Task<InferenceResult> InferAsync(InferenceRequest request, CancellationToken ct) => Behavior(request);
 }
