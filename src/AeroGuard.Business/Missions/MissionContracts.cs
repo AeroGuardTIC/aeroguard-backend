@@ -12,7 +12,8 @@ public record MissionDto(
 public record FlightDto(
     string Code, string MissionCode, int FlightNo, string? Name, string State, string? Notes, DateTime? CapturedAtUtc,
     string CreatedByPublicUid, DateTime CreatedAtUtc, DateTime UpdatedAtUtc, DateTime StateChangedAtUtc, string Version,
-    LocationDto? Site = null); // migration #9 / D1 flight site; null = none recorded
+    LocationDto? Site = null, // migration #9 / D1 flight site; null = none recorded
+    double? SiteOutsideKm = null, string? SiteOverrideReason = null); // set only while the site lies beyond the warning radius
 
 public record PagedResult<T>(IReadOnlyList<T> Items, int Page, int PageSize, int TotalCount);
 
@@ -22,8 +23,8 @@ public record Created<T>(T Value, bool Replayed);
 public record CreateMissionCommand(string? Name, string? LocationName, DateOnly? MissionDate, string? Notes, string? IdempotencyKey, LocationInput? Location = null);
 public record UpdateMissionCommand(string? Name, string? LocationName, DateOnly? MissionDate, string? Notes, string? ExpectedVersion, LocationInput? Location = null);
 public record TransitionCommand(string? TargetState, string? Reason, string? ExpectedVersion);
-public record CreateFlightCommand(string? Name, string? Notes, string? IdempotencyKey, LocationInput? Site = null);
-public record UpdateFlightCommand(string? Name, string? Notes, string? ExpectedVersion, LocationInput? Site = null);
+public record CreateFlightCommand(string? Name, string? Notes, string? IdempotencyKey, LocationInput? Site = null, string? SiteOverrideReason = null);
+public record UpdateFlightCommand(string? Name, string? Notes, string? ExpectedVersion, LocationInput? Site = null, string? SiteOverrideReason = null);
 public record MissionQuery(string? State, string? Search, int Page = 1, int PageSize = 20);
 
 public interface IMissionService

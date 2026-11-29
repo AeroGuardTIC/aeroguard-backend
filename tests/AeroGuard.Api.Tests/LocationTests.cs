@@ -106,7 +106,7 @@ public class LocationTests(AeroGuardApiFactory factory) : IClassFixture<AeroGuar
     }
 
     [Fact]
-    public async Task A_flight_site_must_lie_within_10_km_of_the_mission_location_and_is_free_when_the_mission_has_none()
+    public async Task A_flight_site_beyond_the_10_km_warning_radius_needs_a_recorded_reason_and_is_free_when_the_mission_has_none()
     {
         var s = await LoginAsync();
         var m = await ActivateAsync(s, await CreateAsync(s, Nallur));
@@ -116,9 +116,24 @@ public class LocationTests(AeroGuardApiFactory factory) : IClassFixture<AeroGuar
         var flight = (await near.Content.ReadFromJsonAsync<FlightDto>())!;
         Assert.Equal(9.66m, flight.Site!.Lat);
 
+        Assert.Null(flight.SiteOutsideKm);
         var far = await SendAsync(s, HttpMethod.Post, $"/api/v1/missions/{m.Code}/flights", new { notes = "site far", site = FarPin });
         Assert.Equal(HttpStatusCode.BadRequest, far.StatusCode);
         Assert.Contains("SITE_OUTSIDE_MISSION_AREA", await far.Content.ReadAsStringAsync());
+        var tooShort = await SendAsync(s, HttpMethod.Post, $"/api/v1/missions/{m.Code}/flights", new { notes = "site far", site = FarPin, siteOverrideReason = "x" });
+        Assert.Equal(HttpStatusCode.BadRequest, tooShort.StatusCode);
+
+        // Abi: a configurable warning, overridden with a recorded reason (kept in the append-only audit log).
+        var kept = await SendAsync(s, HttpMethod.Post, $"/api/v1/missions/{m.Code}/flights",
+            new { notes = "site far", site = FarPin, siteOverrideReason = "Breeding survey at the second ward, agreed with the MOH" });
+        Assert.Equal(HttpStatusCode.Created, kept.StatusCode);
+        var farFlight = (await kept.Content.ReadFromJsonAsync<FlightDto>())!;
+        Assert.True(farFlight.SiteOutsideKm > 10);
+        Assert.Equal("Breeding survey at the second ward, agreed with the MOH", farFlight.SiteOverrideReason);
+        // Moving it back inside the radius clears the warning; the old reason stays only in the log.
+        var back = await SendAsync(s, HttpMethod.Patch, $"/api/v1/flights/{farFlight.Code}", new { notes = "back", expectedVersion = farFlight.Version, site = NearPin });
+        var inside = (await back.Content.ReadFromJsonAsync<FlightDto>())!;
+        Assert.Equal((null, null), (inside.SiteOutsideKm, inside.SiteOverrideReason));
 
         var noSite = await SendAsync(s, HttpMethod.Post, $"/api/v1/missions/{m.Code}/flights", new { notes = "no site" });
         Assert.Null((await noSite.Content.ReadFromJsonAsync<FlightDto>())!.Site);
@@ -144,5 +159,39 @@ public class LocationTests(AeroGuardApiFactory factory) : IClassFixture<AeroGuar
         Assert.Null(LocationRules.Validate(new LocationInput(null, null, null, null, null, null), "location"));
         Assert.NotNull(LocationRules.Validate(new LocationInput("x", null, 9.67m, 80.02m, "MAP_PIN", "N1"), "location"));
         Assert.NotNull(LocationRules.Validate(new LocationInput("bad\u0001name", null, 9.67m, 80.02m, "MAP_PIN", null), "location"));
+    }
+}
+
+/// <summary>The warning radius is configuration (Location:FlightSiteWarningRadiusKm), not code: here 60 km instead of 10.</summary>
+public class WideRadiusFactory : AeroGuardApiFactory
+{
+    protected override IEnumerable<KeyValuePair<string, string?>> ExtraSettings => [new("Location:FlightSiteWarningRadiusKm", "60")];
+}
+
+public class LocationRadiusConfigTests(WideRadiusFactory factory) : IClassFixture<WideRadiusFactory>
+{
+    private readonly HttpClient _client = factory.NewClient();
+
+    [Fact]
+    public async Task A_wider_configured_radius_accepts_a_50_km_site_without_a_reason()
+    {
+        await factory.EnsureSeededAsync();
+        var phi = await factory.CreateUserAsync(RoleKeys.Phi);
+        var s = (await Session.LoginAsync(_client, phi.PublicUid, phi.Password)).Session!;
+        Task<HttpResponseMessage> Send(HttpMethod m, string url, object body) => _client.SendAsync(s.Request(m, url, body));
+
+        var created = await Send(HttpMethod.Post, "/api/v1/missions", new
+        {
+            name = AeroGuardApiFactory.UniqueName("Synthetic radius survey"), locationName = "Synthetic ward 9", missionDate = AeroGuardApiFactory.FutureMissionDate,
+            location = new { lat = 9.6745683m, lon = 80.029664m, source = "MAP_PIN" },
+        });
+        var mission = (await created.Content.ReadFromJsonAsync<MissionDto>())!;
+        var active = await Send(HttpMethod.Post, $"/api/v1/missions/{mission.Code}/transitions", new { targetState = "Active", expectedVersion = mission.Version });
+        Assert.Equal(HttpStatusCode.OK, active.StatusCode);
+
+        var far = await Send(HttpMethod.Post, $"/api/v1/missions/{mission.Code}/flights", new { notes = "50 km away", site = new { lat = 9.39m, lon = 80.40m, source = "MAP_PIN" } });
+        Assert.Equal(HttpStatusCode.Created, far.StatusCode);
+        var flight = (await far.Content.ReadFromJsonAsync<FlightDto>())!;
+        Assert.Equal((null, null), (flight.SiteOutsideKm, flight.SiteOverrideReason));
     }
 }

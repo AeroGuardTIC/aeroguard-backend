@@ -12,12 +12,19 @@ public sealed record LocationInput(string? PlaceName, string? Address, decimal? 
 /// <summary>A stored location. A null LocationDto means "Location unavailable": no coordinates were recorded.</summary>
 public sealed record LocationDto(string? PlaceName, string? Address, decimal Lat, decimal Lon, string Source, string? OsmRef, string? DataVersion);
 
+/// <summary>Location settings (section "Location"). The flight-site warning radius around the mission location, 10 km by default.</summary>
+public sealed class LocationOptions
+{
+    public const string Section = "Location";
+    public double FlightSiteWarningRadiusKm { get; set; } = 10;
+}
+
 public static class LocationRules
 {
     public const string Geocoder = "GEOCODER", MapPin = "MAP_PIN";
 
-    // shortcut: fixed radius from the design proposal (location-search report section 4.2); make it configurable if Abi sets another value.
-    public const double FlightSiteRadiusKm = 10;
+    /// <summary>A flight site beyond the warning radius is saved only with a recorded reason (Abi: configurable warning + override).</summary>
+    public const int MinOverrideReason = 3, MaxOverrideReason = 500;
 
     public static bool HasPoint(LocationInput? l) => l is not null && (l.Lat is not null || l.Lon is not null);
 
