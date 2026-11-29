@@ -79,13 +79,29 @@ public class MissionFlightTests(AeroGuardApiFactory factory) : IClassFixture<Aer
     }
 
     [Fact]
-    public async Task Sphi_and_super_admin_cannot_create_missions_and_super_admin_has_no_operational_access()
+    public async Task Sphi_creates_and_owns_a_top_level_mission_in_its_unit_and_adds_a_flight() // C-01
     {
         await factory.EnsureSeededAsync();
-        var sphi = await LoginAsync(await factory.CreateUserAsync(RoleKeys.Sphi));
+        var sphiUser = await factory.CreateUserAsync(RoleKeys.Sphi);
+        var sphi = await LoginAsync(sphiUser);
+
+        var mission = await CreateMissionAsync(sphi);
+
+        Assert.Equal("Draft", mission.State);
+        Assert.Equal(sphiUser.PublicUid, mission.CreatedByPublicUid);
+        Assert.Equal(AeroGuardApiFactory.Unit, mission.OrganizationUnitCode);
+        Assert.True(mission.IsOwner);
+        var active = await TransitionAsync(sphi, mission, "Active");
+        await CreateFlightAsync(sphi, active.Code);
+        Assert.Equal(1, (await GetMissionAsync(sphi, mission.Code)).FlightCount);
+    }
+
+    [Fact]
+    public async Task Super_admin_cannot_create_missions_and_has_no_operational_access()
+    {
+        await factory.EnsureSeededAsync();
         var sa = await LoginAsync(await factory.CreateUserAsync(RoleKeys.SuperAdmin));
 
-        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(sphi, HttpMethod.Post, "/api/v1/missions", NewMission())).StatusCode); // PERM-G01
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(sa, HttpMethod.Post, "/api/v1/missions", NewMission())).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(sa, HttpMethod.Get, "/api/v1/missions")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync("/api/v1/missions")).StatusCode);

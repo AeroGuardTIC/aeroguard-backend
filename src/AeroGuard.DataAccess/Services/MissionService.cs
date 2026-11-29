@@ -31,9 +31,8 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         var actor = await LoadActorAsync(actorId, ct);
         if (actor is null)
             return ServiceResult<Created<MissionDto>>.Fail(ServiceError.Forbidden);
-        if (actor.RoleKey != RoleKeys.Phi)
-            return ServiceResult<Created<MissionDto>>.Fail(ServiceError.Forbidden,
-                actor.IsSphi ? "SPHI top-level mission creation is not enabled (PERM-G01)." : null);
+        if (actor.RoleKey != RoleKeys.Phi && !actor.IsSphi)   // C-01 (Abi, 26 Nov): PHI and SPHI create top-level missions; SA never
+            return ServiceResult<Created<MissionDto>>.Fail(ServiceError.Forbidden);
 
         var error = ValidateMissionFields(c.Name, c.LocationName, c.MissionDate, c.Notes, isNew: true) ?? ValidateKey(c.IdempotencyKey);
         if (error is not null)
