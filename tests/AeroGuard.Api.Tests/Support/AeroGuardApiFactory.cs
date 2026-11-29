@@ -22,7 +22,7 @@ namespace AeroGuard.Api.Tests.Support;
 public class AeroGuardApiFactory : WebApplicationFactory<Program>
 {
     public const string Unit = DatabaseSeeder.DevUnitCode;
-    public const string TestPassword = "correct-horse-battery-staple-01";
+    public const string TestPassword = "Correct-Horse-Battery-Staple-01"; // D56-A1: upper, lower, number, special
 
     /// <summary>A mission date a week ahead: new missions may not start in the past (Sri Lanka date), and UTC+7 days always clears it.</summary>
     public static string FutureMissionDate => DateOnly.FromDateTime(DateTime.UtcNow.AddDays(7)).ToString("yyyy-MM-dd");

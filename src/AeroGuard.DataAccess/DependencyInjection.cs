@@ -39,13 +39,14 @@ public static class DependencyInjection
 
         services.AddIdentityCore<ApplicationUser>(o =>
             {
-                // D56: length-based policy; composition rules off, blocklist in BlocklistPasswordValidator.
+                // D56-A1 (25 Nov 2026): 8–128, upper, lower, digit, special, 4 distinct. Identity's own checks mirror
+                // PasswordRules; BlocklistPasswordValidator applies the exact rules (ASCII classes, special set, blocklist).
                 o.Password.RequiredLength = PasswordRules.MinLength;
-                o.Password.RequireDigit = false;
-                o.Password.RequireLowercase = false;
-                o.Password.RequireUppercase = false;
-                o.Password.RequireNonAlphanumeric = false;
-                o.Password.RequiredUniqueChars = 1;
+                o.Password.RequireDigit = true;
+                o.Password.RequireLowercase = true;
+                o.Password.RequireUppercase = true;
+                o.Password.RequireNonAlphanumeric = true;
+                o.Password.RequiredUniqueChars = PasswordRules.MinDistinct;
                 // D55: 5 failures -> 15 minute lockout.
                 o.Lockout.MaxFailedAccessAttempts = 5;
                 o.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);

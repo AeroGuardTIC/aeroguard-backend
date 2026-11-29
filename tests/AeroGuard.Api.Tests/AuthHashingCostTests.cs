@@ -42,7 +42,7 @@ public class CountingHasherFactory : AeroGuardApiFactory
 /// </summary>
 public class AuthHashingCostTests(CountingHasherFactory factory) : IClassFixture<CountingHasherFactory>
 {
-    private const string NewPassword = "new-long-passphrase-for-tests-01";
+    private const string NewPassword = "New-long-passphrase-for-tests-01";
 
     [Fact]
     public async Task Every_login_outcome_costs_exactly_one_password_verification()
