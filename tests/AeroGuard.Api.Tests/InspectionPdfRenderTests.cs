@@ -117,7 +117,7 @@ public class InspectionPdfRenderTests
         Assert.Contains(s.Blockers, b => b.Code == "UNSURE");
         Assert.Contains(s.Blockers, b => b.Code == "OPEN_DISPUTE");
         Assert.Contains(s.Blockers, b => b.Code == "NOT_ANALYSED");
-        Assert.Contains(s.Disclosures, d => d.Code == "AI_FAILED");
+        Assert.Contains(s.Blockers, b => b.Code == "AI_FAILED");   // C-04 4.2
         Assert.Contains(s.Disclosures, d => d.Code == "NO_BOXES");
         Assert.False(s.ContainsMock);
         Assert.InRange(Render("02-draft-with-evidence", s).Pages, 2, 6);
@@ -135,10 +135,9 @@ public class InspectionPdfRenderTests
                  Det(R, 380, 260, 90, conf: 0.58, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.Correct), Rev("AG-FIXTURE-2", 1, DetectionVerdict.WrongClass, "Different class (fixture)")],
                      dispute: ReviewDisputeState.Resolved, resolved: DetectionVerdict.Correct)]),
             Source("open-field.png", 832, 464, AnalysisAttemptState.Completed, R),
-            Source("corrupted.png", 832, 464, AnalysisAttemptState.Failed, R),
         ]);
         var s = Snapshot("FINAL (REAL-labelled fixture, not model inference)", ReportKind.Final, [f]);
-        Assert.Contains(s.Disclosures, d => d.Code == "AI_FAILED");
+        Assert.Empty(s.Blockers);   // C-04 4.2: a failed source would now block FINAL, so this fixture has none
         Assert.InRange(Render("03-final", s).Pages, 1, 4);
     }
 
@@ -152,10 +151,10 @@ public class InspectionPdfRenderTests
                 [Det(M, 180, 120, 160, "MOCK_CLASS_0", 0.37, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.Correct)]),
                  Det(M, 470, 210, 120, "MOCK_CLASS_1", 0.52, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.FalsePositive)])], model: null),
         ]);
-        var s = Snapshot("MOCK FINAL", ReportKind.Final, [f]);
+        var s = Snapshot("MOCK DRAFT (demonstration only)", ReportKind.Draft, [f]);   // C-04 4.3: MOCK is DRAFT only
         Assert.True(s.ContainsMock);
-        Assert.Contains(s.Disclosures, d => d.Code == "MOCK");
-        Assert.InRange(Render("04-mock-final", s).Pages, 1, 3);
+        Assert.Contains(s.Blockers, b => b.Code == "MOCK");
+        Assert.InRange(Render("04-mock-draft", s).Pages, 1, 3);
     }
 
     [Fact]
