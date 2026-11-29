@@ -133,7 +133,11 @@ internal static class InspectionPdf
                     Row("Mission state at generation", s.MissionState);
                     Row("Owner / unit", $"{s.OwnerUid} / {s.UnitCode}");
                     Row("Report", $"{s.ReportCode}, version {s.VersionNo}, Inspection {kind}");
-                    Row("Generated", $"{Stamp(s.GeneratedAtUtc)} by {s.GeneratedByUid}");
+                    // C-04 4.4: only an SPHI of the unit who does not own the mission can generate a FINAL, so its generator is the signatory.
+                    if (s.Kind == ReportKind.Final)
+                        Row("SPHI sign-off", $"{Stamp(s.GeneratedAtUtc)} by {s.GeneratedByUid} (supervisory approval; not the mission owner)");
+                    else
+                        Row("Generated", $"{Stamp(s.GeneratedAtUtc)} by {s.GeneratedByUid}");
                     Row("Included flights", string.Join(", ", s.Flights.Select(f => $"{f.Code} ({f.State})")) is { Length: > 0 } fl ? fl : "none");
                 });
 
