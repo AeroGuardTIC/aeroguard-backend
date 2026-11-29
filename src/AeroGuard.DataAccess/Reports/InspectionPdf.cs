@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using AeroGuard.Business.Reports;
 using AeroGuard.Business.Review;
 using AeroGuard.DataAccess.Services;
@@ -19,122 +20,341 @@ internal sealed record ReportSnapshot(
     IReadOnlyList<ReportFlight> Flights, bool ContainsMock);
 
 /// <summary>
-/// D09 baseline elements (S10 §10.5): mission/flight metadata, original + annotated evidence pairs rendered in the PDF,
-/// confidence, human verdicts and comments, pending/summary sections. Wording: potential risk, never a confirmed site.
-/// Never prints storage keys, tokens or internal ids.
+/// Inspection report PDF, template pdf-v2 (26 Nov 2026; Team Leader verbal approval confirmed by Thikal). Presentation only:
+/// the content of v1 is kept (D09 baseline, S10 §10.5: mission/flight metadata, original + annotated evidence pairs,
+/// confidence, human verdicts and comments, pending/summary sections). Wording: potential risk, never a confirmed site.
+/// Never prints storage keys, tokens or internal ids. Readiness rules and wording come unchanged from ReportReadiness.
 /// </summary>
 internal static class InspectionPdf
 {
-    private const string Green = "#1F6B45";
-    private const string Muted = "#5F6B63";
+    public const string TemplateId = "pdf-v2";
 
-    public static byte[] Render(ReportSnapshot s, Func<string, byte[]> readStored)
+    private const string Ink = "#1F2A24";
+    private const string Dark = "#0A2725";      // AG brand dark (G)
+    private const string Teal = "#0A6F6B";      // AG brand teal (A)
+    private const string Muted = "#5F6B63";
+    private const string Line = "#C9D6CC";
+    private const string Soft = "#EEF3EF";
+    private const string DraftFg = "#8A5A00", DraftBg = "#FFF4E5", DraftRule = "#B07A00";
+    private const string FinalFg = "#1F6B45", FinalBg = "#E8F3EC";
+    private const string MockFg = "#B42318", MockBg = "#FDECEC";
+    private const string RealFg = "#1F6B45";
+    private const int ListCap = 40;             // inline list limit per list; the complete list goes to Appendix A
+    private static readonly TimeSpan SriLanka = TimeSpan.FromHours(5.5);   // fixed offset: Sri Lanka has no DST
+    private static readonly Regex LocalScript = new("[඀-෿஀-௿]");   // Sinhala, Tamil
+
+    private static readonly Lazy<byte[]> Mark = new(() => Asset("ag-mark.png"));
+    private static readonly Lazy<byte[]> Watermark = new(() => Asset("ag-watermark.png"));
+
+    public static byte[] Render(ReportSnapshot s, Func<string, byte[]> readStored) => Build(s, readStored).GeneratePdf();
+
+    /// <summary>The document itself (tests render it to PDF and to page images).</summary>
+    public static IDocument Build(ReportSnapshot s, Func<string, byte[]> readStored)
     {
-        var kind = s.Kind == ReportKind.Final ? "FINAL" : "DRAFT";
+        var kind = s.Kind == ReportKind.Final ? "FINAL" : "DRAFT";    // the ONE status value for header, footer and body
+        var (statusFg, statusBg, statusRule) = s.Kind == ReportKind.Final ? (FinalFg, FinalBg, Teal) : (DraftFg, DraftBg, DraftRule);
+        var mark = Image.FromBinaryData(Mark.Value);
+        var watermark = Image.FromBinaryData(Watermark.Value);
+
         return Document.Create(doc => doc.Page(page =>
         {
+            var appendix = new List<(string Title, List<string> Items)>();   // per composition (a document may be composed more than once)
             page.Size(PageSizes.A4);
             page.Margin(32);
-            page.DefaultTextStyle(t => t.FontSize(9.5f));
+            page.DefaultTextStyle(t => t.FontSize(9.5f).FontColor(Ink));
+
+            // Behind all content: the AG monogram (pre-faded to ~6.5% in the asset). MOCK keeps its diagonal watermark here too.
+            page.Background().Layers(l =>
+            {
+                l.PrimaryLayer().AlignCenter().AlignMiddle().Width(300).Image(watermark).FitWidth();
+                if (s.ContainsMock)
+                    l.Layer().AlignCenter().AlignMiddle().Rotate(-35)
+                        .Text("SYNTHETIC MOCK\nNOT AI · NOT FOR OFFICIAL USE").AlignCenter().FontSize(26).Bold().FontColor("#40C62828");
+            });
+
             page.Header().Column(h =>
             {
                 h.Item().Row(r =>
                 {
-                    r.RelativeItem().Text(t => { t.Span("AeroGuard").Bold().FontSize(16).FontColor(Green); t.Span("  Drone · AI-assisted · Public health").FontColor(Muted); });
-                    r.AutoItem().AlignRight().Text($"Inspection - {kind}").Bold().FontSize(13).FontColor(s.Kind == ReportKind.Final ? Green : "#9A6A00");
+                    r.ConstantItem(48).AlignMiddle().Image(mark).FitWidth();
+                    r.ConstantItem(8);
+                    r.RelativeItem().AlignMiddle().Column(c =>
+                    {
+                        c.Item().Text("AeroGuard").Bold().FontSize(15).FontColor(Dark);
+                        c.Item().Text("Drone · AI-assisted · Public health").FontSize(8).FontColor(Muted);
+                    });
+                    r.AutoItem().AlignMiddle().Column(c =>
+                    {
+                        c.Item().AlignRight().Text("INSPECTION REPORT").Bold().FontSize(8).FontColor(Muted);
+                        c.Item().PaddingTop(2).AlignRight().Row(rr =>
+                        {
+                            rr.AutoItem().Background(statusBg).Border(1).BorderColor(statusFg).PaddingVertical(1.5f).PaddingHorizontal(7)
+                                .Text(kind).Bold().FontSize(9).FontColor(statusFg);
+                            rr.AutoItem().PaddingLeft(6).AlignMiddle().Text($"{s.ReportCode} · v{s.VersionNo}").FontSize(8.5f).FontColor(Dark);
+                        });
+                    });
                 });
-                h.Item().PaddingTop(2).LineHorizontal(2).LineColor(Green);
+                h.Item().PaddingTop(4).LineHorizontal(2).LineColor(statusRule);
+                if (s.ContainsMock)
+                    h.Item().PaddingTop(3).Background(MockFg).PaddingVertical(2.5f).PaddingHorizontal(6)
+                        .Text("SYNTHETIC MOCK OUTPUT · NOT AI · NOT FOR OFFICIAL USE").Bold().FontSize(8.5f).FontColor(Colors.White);
             });
-            if (s.ContainsMock || s.Kind == ReportKind.Draft)
-                page.Foreground().AlignCenter().AlignMiddle().Rotate(-35)
-                    .Text(s.ContainsMock ? "SYNTHETIC MOCK\nNOT AI · NOT FOR OFFICIAL USE" : "DRAFT · NOT FINAL")
-                    .AlignCenter().FontSize(26).Bold().FontColor(s.ContainsMock ? "#40C62828" : "#40B07A00");
-            page.Footer().Row(r =>
+
+            page.Footer().Column(f =>
             {
-                r.RelativeItem().Text($"{s.ReportCode} · v{s.VersionNo} · generated {Utc(s.GeneratedAtUtc)} UTC by {s.GeneratedByUid}").FontSize(7.5f).FontColor(Muted);
-                r.AutoItem().Text(t => { t.Span("Page ").FontSize(7.5f); t.CurrentPageNumber().FontSize(7.5f); t.Span(" / ").FontSize(7.5f); t.TotalPages().FontSize(7.5f); });
+                f.Item().LineHorizontal(0.5f).LineColor(Line);
+                f.Item().PaddingTop(3).Row(r =>
+                {
+                    r.RelativeItem(4).Text(t =>
+                    {
+                        t.Span($"AeroGuard · {s.ReportCode} · v{s.VersionNo} · ").FontSize(7).FontColor(Muted);
+                        t.Span(kind).FontSize(7).Bold().FontColor(statusFg);
+                        if (s.ContainsMock) t.Span(" · MOCK").FontSize(7).Bold().FontColor(MockFg);
+                    });
+                    r.RelativeItem(6).AlignCenter().Text($"Generated {ShortStamp(s.GeneratedAtUtc)} by {s.GeneratedByUid}").FontSize(7).FontColor(Muted);
+                    r.RelativeItem(2).AlignRight().Text(t =>
+                    {
+                        t.Span("Page ").FontSize(7).FontColor(Muted); t.CurrentPageNumber().FontSize(7).FontColor(Muted);
+                        t.Span(" of ").FontSize(7).FontColor(Muted); t.TotalPages().FontSize(7).FontColor(Muted);
+                    });
+                });
             });
+
             page.Content().PaddingVertical(8).Column(col =>
             {
                 col.Spacing(8);
-                col.Item().Text("Mosquito breeding-risk inspection (potential risks only)").Bold().FontSize(14);
+                col.Item().Text("Mosquito breeding-risk inspection (potential risks only)").Bold().FontSize(15).FontColor(Dark);
                 col.Item().Table(t =>
                 {
-                    t.ColumnsDefinition(c => { c.ConstantColumn(120); c.RelativeColumn(); });
-                    void Row(string k, string v) { t.Cell().PaddingVertical(1).Text(k).FontColor(Muted); t.Cell().PaddingVertical(1).Text(v); }
+                    t.ColumnsDefinition(c => { c.ConstantColumn(130); c.RelativeColumn(); });
+                    void Row(string k, string v) { t.Cell().PaddingVertical(1.5f).Text(k).FontColor(Muted); t.Cell().PaddingVertical(1.5f).Text(v); }
                     Row("Mission", $"{s.MissionCode} - {s.MissionName}");
                     Row("Location (named)", s.Location);
                     Row("Mission date", s.MissionDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
                     Row("Mission state at generation", s.MissionState);
                     Row("Owner / unit", $"{s.OwnerUid} / {s.UnitCode}");
                     Row("Report", $"{s.ReportCode}, version {s.VersionNo}, Inspection {kind}");
+                    Row("Generated", $"{Stamp(s.GeneratedAtUtc)} by {s.GeneratedByUid}");
                     Row("Included flights", string.Join(", ", s.Flights.Select(f => $"{f.Code} ({f.State})")) is { Length: > 0 } fl ? fl : "none");
                 });
 
-                col.Item().Element(Section).Text("Readiness summary").Bold().FontSize(11);
-                var c = s.Counts;
-                col.Item().Text($"Images/frames: {c.Sources} · analysed {c.SourcesAnalysed} · failed {c.SourcesFailed} · not analysed {c.SourcesNotAnalysed + c.SourcesInProgress} · without AI box {c.SourcesWithoutBoxes}");
-                col.Item().Text($"AI findings: {c.Detections} · human-reviewed {c.DetectionsResolved} · not reviewed {c.DetectionsNotReviewed} · UNSURE {c.DetectionsUnsure} · open disputes {c.OpenDisputes} · MOCK {c.MockDetections} · REAL {c.RealDetections}");
-                if (s.Blockers.Count > 0)
-                    col.Item().Background("#FFF4E5").Padding(6).Column(b =>
-                    {
-                        b.Item().Text("Pending before a FINAL report").Bold();
-                        foreach (var x in s.Blockers) b.Item().Text($"- {x.Text}");
-                    });
-                col.Item().Background("#EEF3EF").Padding(6).Column(d =>
+                var cnt = s.Counts;
+                var sources = s.Flights.SelectMany(f => f.Evidence.Sources).ToList();
+                col.Item().Row(r =>
                 {
-                    d.Item().Text("Disclosures").Bold();
+                    r.Spacing(6);
+                    Card(r.RelativeItem(), "FLIGHTS", $"{cnt.Flights}", $"{cnt.FlightsWithoutEvidence} without evidence");
+                    Card(r.RelativeItem(), "EVIDENCE", $"{s.Flights.Sum(f => f.MediaCount)} file(s)",
+                        $"{sources.Count(x => x.FrameId is null)} image(s) · {sources.Count(x => x.FrameId is not null)} frame(s)");
+                    Card(r.RelativeItem(), "ANALYSIS", $"{cnt.SourcesAnalysed} / {cnt.Sources}", $"{cnt.SourcesFailed} failed · {cnt.SourcesNotAnalysed + cnt.SourcesInProgress} pending");
+                    Card(r.RelativeItem(), "AI FINDINGS", $"{cnt.Detections}", $"REAL {cnt.RealDetections} · MOCK {cnt.MockDetections}");
+                    Card(r.RelativeItem(), "HUMAN REVIEW", $"{cnt.DetectionsResolved} / {cnt.Detections}", $"{cnt.OpenDisputes} open dispute(s) · {cnt.DetectionsUnsure} UNSURE");
+                });
+
+                if (s.Blockers.Count > 0)
+                    col.Item().Background(DraftBg).BorderLeft(3).BorderColor(DraftRule).Padding(7).Column(b =>
+                    {
+                        b.Spacing(2);
+                        b.Item().Text("Pending before a FINAL report").Bold().FontColor(DraftFg);
+                        foreach (var g in s.Blockers.GroupBy(x => BlockerGroup(x.Code)).OrderBy(g => g.Key.Order))
+                            b.Item().Row(r =>
+                            {
+                                r.ConstantItem(62).Text(g.Key.Name).Bold().FontSize(8.5f).FontColor(DraftFg);
+                                r.RelativeItem().Column(i => { foreach (var x in g) i.Item().Text($"- {x.Text}"); });
+                            });
+                    });
+                else
+                    col.Item().Background(FinalBg).BorderLeft(3).BorderColor(FinalFg).Padding(7)
+                        .Text("No pending conditions under the V1 readiness rules at the time of generation.").Bold().FontColor(FinalFg);   // Abi, T0-E 2c wording
+
+                col.Item().Element(Section).Text("Detailed readiness counts").Bold().FontSize(11).FontColor(Dark);
+                col.Item().Table(t =>
+                {
+                    t.ColumnsDefinition(x => { x.RelativeColumn(3); x.RelativeColumn(1); x.ConstantColumn(14); x.RelativeColumn(3); x.RelativeColumn(1); });
+                    (string, int)[] left =
+                    [
+                        ("Flights", cnt.Flights), ("Flights without uploaded evidence", cnt.FlightsWithoutEvidence), ("Images/frames", cnt.Sources),
+                        ("Analysed", cnt.SourcesAnalysed), ("Failed technical processing", cnt.SourcesFailed), ("Analysis in progress", cnt.SourcesInProgress),
+                        ("Not analysed", cnt.SourcesNotAnalysed), ("Analysed without AI box", cnt.SourcesWithoutBoxes), ("Images/frames with MOCK results", cnt.MockSources),
+                    ];
+                    (string, int)[] right =
+                    [
+                        ("Videos still being split into frames", cnt.VideosExtracting), ("Videos that could not be split", cnt.VideosExtractionFailed),
+                        ("AI findings", cnt.Detections), ("Human-reviewed (definite verdict)", cnt.DetectionsResolved), ("Not reviewed", cnt.DetectionsNotReviewed),
+                        ("UNSURE", cnt.DetectionsUnsure), ("Open disputes", cnt.OpenDisputes), ("MOCK findings", cnt.MockDetections), ("REAL findings", cnt.RealDetections),
+                    ];
+                    for (var i = 0; i < left.Length; i++)
+                    {
+                        var bg = i % 2 == 0 ? Soft : "#FFFFFF";
+                        t.Cell().Background(bg).PaddingVertical(1.5f).PaddingLeft(4).Text(left[i].Item1).FontSize(8.5f).FontColor(Muted);
+                        t.Cell().Background(bg).PaddingVertical(1.5f).PaddingRight(4).AlignRight().Text($"{left[i].Item2}").FontSize(8.5f).Bold();
+                        t.Cell();
+                        t.Cell().Background(bg).PaddingVertical(1.5f).PaddingLeft(4).Text(right[i].Item1).FontSize(8.5f).FontColor(Muted);
+                        t.Cell().Background(bg).PaddingVertical(1.5f).PaddingRight(4).AlignRight().Text($"{right[i].Item2}").FontSize(8.5f).Bold();
+                    }
+                });
+
+                col.Item().Background(Soft).Padding(7).Column(d =>
+                {
+                    d.Spacing(2);
+                    d.Item().Text("Disclosures").Bold().FontColor(Dark);
                     foreach (var x in s.Disclosures) d.Item().Text($"- {x.Text}");
                 });
+                if (UsesLocalScript(s))
+                    col.Item().Background(DraftBg).Padding(7).Text("Some text in this report uses Sinhala or Tamil script, which this report version cannot display; those characters may appear blank or as placeholder boxes. See the mission in AeroGuard for the original text.").FontColor(DraftFg);
                 col.Item().Text("AI marks possible mosquito breeding-risk environments for human checking. A finding is NOT a laboratory-confirmed breeding site, " +
                                 "and drone GPS is the camera position, not the location of the target. 'No AI box' is not a certification of no risk.").Italic().FontColor(Muted);
 
                 foreach (var f in s.Flights)
                 {
-                    col.Item().Element(Section).Text($"Flight {f.Code} · {f.State} · {f.MediaCount} uploaded file(s)").Bold().FontSize(11);
                     var ev = f.Evidence;
+                    col.Item().PaddingTop(6).Background(Soft).BorderLeft(3).BorderColor(Teal).PaddingVertical(4).PaddingHorizontal(6)
+                        .Text($"Flight {f.Code} · {f.State} · {f.MediaCount} uploaded file(s)").Bold().FontSize(11).FontColor(Dark);
                     if (ev.Sources.Count == 0)
                         col.Item().Text(ev.VideosNotReady > 0 ? "Video frames are not available yet." : "No analysable evidence.").FontColor(Muted);
-                    var quiet = ev.Sources.Where(x => x.Detections.Count == 0).ToList();
-                    if (quiet.Count > 0)
-                        col.Item().Text($"{quiet.Count} image(s)/frame(s) without AI box: " +
-                                        string.Join(", ", quiet.Take(40).Select(x => $"{Label(x)} [{x.State?.ToString() ?? "not analysed"}]")) +
-                                        (quiet.Count > 40 ? $" and {quiet.Count - 40} more" : "")).FontSize(8).FontColor(Muted);
+                    else
+                    {
+                        var analysed = ev.Sources.Count(x => x.State == AnalysisAttemptState.Completed);
+                        col.Item().Text($"Images/frames {ev.Sources.Count} · analysed {analysed} · failed {ev.Sources.Count(Failed)} · in progress {ev.Sources.Count(Running)} · " +
+                                        $"not analysed {ev.Sources.Count(x => x.State is null)} · with AI box {ev.Sources.Count(x => x.Detections.Count > 0)} · " +
+                                        $"analysed without AI box {ev.Sources.Count(NoBox)}").FontSize(8.5f).FontColor(Muted);
+                    }
+                    var stillSplitting = ev.VideosNotReady - ev.VideosExtractionFailed;
+                    if (ev.Sources.Count > 0 && stillSplitting > 0)
+                        col.Item().Text($"{stillSplitting} video(s) are still being split into frames.").FontSize(8.5f).FontColor(Muted);
+                    if (ev.VideosExtractionFailed > 0)
+                        col.Item().Text($"{ev.VideosExtractionFailed} video(s) could not be split into frames and were not analysed.").FontSize(8.5f).FontColor(Muted);
+
+                    SourceList(col, appendix, f.Code, "Analysed, no AI box", ev.Sources.Where(NoBox).ToList(),
+                        "An analysed image/frame without an AI box does not certify the absence of mosquito risk.");
+                    SourceList(col, appendix, f.Code, "Failed technical processing", ev.Sources.Where(Failed).ToList(),
+                        "A failure is not a 'no detection' result.");
+                    SourceList(col, appendix, f.Code, "Not analysed yet", ev.Sources.Where(x => x.State is null || Running(x)).ToList(), null);
+
                     foreach (var src in ev.Sources.Where(x => x.Detections.Count > 0))
-                        col.Item().Element(e => Evidence(e, src, readStored));
+                        Evidence(col, f.Code, src, readStored);
                 }
 
-                col.Item().Element(Section).Text("Provenance").Bold().FontSize(11);
+                col.Item().Element(Section).Text("Provenance").Bold().FontSize(11).FontColor(Dark);
                 col.Item().Text("Every AI result is labelled with its origin. MOCK is synthetic output of a test engine, never AI inference, and is never presented as REAL. " +
                                 "Reviews or re-analysis after this point create a new report version; this version is never edited.").FontColor(Muted);
+                var models = sources.Where(x => x.Provenance is not null)
+                    .Select(x => $"{Origin(x.Provenance)} · {Model(x)}")
+                    .Distinct().Order(StringComparer.Ordinal).ToList();
+                if (models.Count > 0)
+                    col.Item().Text("Models in this report: " + string.Join("; ", models)).FontSize(8.5f).FontColor(Muted);
+
+                if (appendix.Count > 0)
+                {
+                    col.Item().PageBreak();
+                    col.Item().Element(Section).Text("Appendix A · complete lists").Bold().FontSize(11).FontColor(Dark);
+                    col.Item().Text($"Lists longer than {ListCap} items are shortened in the flight sections; they appear here in full.").FontSize(8.5f).FontColor(Muted);
+                    foreach (var (title, items) in appendix)
+                    {
+                        col.Item().PaddingTop(4).Text($"{title} ({items.Count})").Bold().FontSize(9);
+                        col.Item().Text(string.Join(" · ", items)).FontSize(7.5f);
+                    }
+                }
             });
-        })).GeneratePdf();
+        }))
+        .WithMetadata(new DocumentMetadata
+        {
+            Title = $"AeroGuard inspection report {s.ReportCode} ({kind})",
+            Author = "AeroGuard",
+            Subject = "Mosquito breeding-risk inspection (potential risks only)",
+            Creator = $"AeroGuard {TemplateId}",
+            CreationDate = new DateTimeOffset(DateTime.SpecifyKind(s.GeneratedAtUtc, DateTimeKind.Utc)),
+            ModifiedDate = new DateTimeOffset(DateTime.SpecifyKind(s.GeneratedAtUtc, DateTimeKind.Utc)),
+        })
+        .WithSettings(new DocumentSettings { ImageRasterDpi = 300, ImageCompressionQuality = ImageCompressionQuality.High });
     }
 
-    private static IContainer Section(IContainer c) => c.PaddingTop(10).BorderBottom(1).BorderColor("#C9D6CC").PaddingBottom(2);
+    private static void Card(IContainer c, string label, string value, string note) =>
+        c.Border(1).BorderColor(Line).Background(Colors.White).PaddingVertical(5).PaddingHorizontal(6).Column(x =>
+        {
+            x.Item().Text(label).Bold().FontSize(7).FontColor(Muted);
+            x.Item().Text(value).Bold().FontSize(14).FontColor(Dark);
+            x.Item().Text(note).FontSize(7).FontColor(Muted);
+        });
+
+    /// <summary>Visual grouping of the existing blocker codes; the blocker texts are printed unchanged.</summary>
+    private static (int Order, string Name) BlockerGroup(string code) => code switch
+    {
+        "NO_EVIDENCE" or "FRAMES_PENDING" => (1, "Evidence"),
+        "NOT_ANALYSED" or "ANALYSIS_RUNNING" => (2, "Analysis"),
+        "NOT_REVIEWED" or "UNSURE" or "OPEN_DISPUTE" => (3, "Review"),
+        _ => (4, "Other"),
+    };
+
+    private static bool NoBox(EvidenceSource x) => x.State == AnalysisAttemptState.Completed && x.Detections.Count == 0;
+    private static bool Failed(EvidenceSource x) => x.State is AnalysisAttemptState.Failed or AnalysisAttemptState.Blocked;
+    private static bool Running(EvidenceSource x) => x.State is AnalysisAttemptState.Queued or AnalysisAttemptState.Processing;
+
+    private static void SourceList(ColumnDescriptor col, List<(string, List<string>)> appendix, string flight, string title, List<EvidenceSource> items, string? note)
+    {
+        if (items.Count == 0)
+            return;
+        var labels = items.Select(x => $"{Label(x)} [{StateText(x.State)}]").ToList();
+        var shown = string.Join(", ", labels.Take(ListCap));
+        if (labels.Count > ListCap)
+        {
+            shown += $" … and {labels.Count - ListCap} more (complete list in Appendix A)";
+            appendix.Add(($"Flight {flight} · {title}", labels));
+        }
+        col.Item().Text(t =>
+        {
+            t.Span($"{title} ({items.Count}): ").Bold().FontSize(8.5f);
+            t.Span(shown).FontSize(8).FontColor(Muted);
+            if (note is not null) t.Span($"  {note}").FontSize(8).Italic().FontColor(Muted);
+        });
+    }
+
+    private static string StateText(AnalysisAttemptState? s) => s switch
+    {
+        null => "not analysed",
+        AnalysisAttemptState.Queued or AnalysisAttemptState.Processing => "analysis in progress",
+        _ => s.Value.ToString(),
+    };
+
+    private static IContainer Section(IContainer c) => c.PaddingTop(8).BorderBottom(1).BorderColor(Line).PaddingBottom(2);
 
     private static string Label(EvidenceSource s) => s.FrameId is null ? s.Name : $"{s.Name} @ {TimeSpan.FromMilliseconds(s.TimestampMs ?? 0):mm\\:ss}";
 
-    private static void Evidence(IContainer container, EvidenceSource src, Func<string, byte[]> readStored)
+    /// <summary>Model name and version as recorded. Only MOCK may say "none (MOCK)"; a REAL result without a name says so plainly.</summary>
+    private static string Model(EvidenceSource x) =>
+        (x.ModelName ?? (x.Provenance == InferenceProvenance.Mock ? "none (MOCK)" : "not recorded")) +
+        (x.ModelVersion is { Length: > 0 } v ? $" · version {v}" : "");
+
+    private static string Origin(InferenceProvenance? p) => p switch { InferenceProvenance.Real => "REAL", InferenceProvenance.Mock => "MOCK", _ => "UNKNOWN" };
+
+    private static void Evidence(ColumnDescriptor col, string flight, EvidenceSource src, Func<string, byte[]> readStored)
     {
-        var bytes = readStored(src.StorageKey);
-        var image = Image.FromBinaryData(bytes); // one object for both panels: embedded once
-        container.PreventPageBreak().Column(col =>
+        var image = Image.FromBinaryData(readStored(src.StorageKey)); // one object for both panels: embedded once
+        var origin = Origin(src.Provenance);
+        var (badgeFg, badgeBg) = src.Provenance switch { InferenceProvenance.Real => (RealFg, FinalBg), InferenceProvenance.Mock => (MockFg, MockBg), _ => (Muted, Soft) };
+
+        // Caption + image pair stay together; the detection table may continue on the next page with its header repeated.
+        // The pair gets a FIXED height from the image's aspect ratio (max 200 pt): with only a maximum, a nearly full page
+        // shrank the images instead of moving them to the next page (first test run).
+        const float pairWidth = (531f - 8f) / 2f;
+        var pairHeight = src.Width is > 0 && src.Height is > 0 ? Math.Min(200f, pairWidth * src.Height.Value / src.Width.Value) : 200f;
+        col.Item().PaddingTop(6).PreventPageBreak().Column(c =>
         {
-            col.Spacing(4);
-            col.Item().PaddingTop(6).Text(t =>
+            c.Spacing(3);
+            c.Item().Row(r =>
             {
-                t.Span(Label(src)).Bold();
-                t.Span($"  · {(src.Provenance is { } p ? p.ToString().ToUpperInvariant() : "UNKNOWN")} · model {src.ModelName ?? "none (MOCK)"}").FontColor(Muted);
+                r.AutoItem().Text($"{Label(src)} · flight {flight}").Bold();
+                r.AutoItem().PaddingLeft(6).Background(badgeBg).Border(0.75f).BorderColor(badgeFg).PaddingHorizontal(4).Text(origin).Bold().FontSize(7.5f).FontColor(badgeFg);
+                r.RelativeItem().PaddingLeft(6).Text($"model {Model(src)}").FontSize(8.5f).FontColor(Muted);
             });
-            col.Item().Row(r =>
+            c.Item().Row(r =>
             {
-                r.Spacing(6);
-                r.RelativeItem().Column(c => { c.Item().Text("Original (immutable)").FontSize(7.5f).FontColor(Muted); c.Item().MaxHeight(210).Image(image).FitArea(); });
-                r.RelativeItem().Column(c =>
+                r.Spacing(8);
+                r.RelativeItem().Column(p => { p.Item().Text("Original (immutable)").FontSize(7.5f).FontColor(Muted); p.Item().Height(pairHeight).Image(image).FitArea(); });
+                r.RelativeItem().Column(p =>
                 {
-                    c.Item().Text("AI boxes (derived view)").FontSize(7.5f).FontColor(Muted);
-                    c.Item().MaxHeight(210).Layers(l =>
+                    p.Item().Text("AI boxes (derived view)").FontSize(7.5f).FontColor(Muted);
+                    p.Item().Height(pairHeight).Layers(l =>
                     {
                         l.PrimaryLayer().Image(image).FitArea();
                         if (src.Width is > 0 && src.Height is > 0)
@@ -142,27 +362,29 @@ internal static class InspectionPdf
                     });
                 });
             });
-            col.Item().Table(t =>
+        });
+        col.Item().Table(t =>
+        {
+            t.ColumnsDefinition(c => { c.ConstantColumn(18); c.RelativeColumn(1.3f); c.ConstantColumn(34); c.ConstantColumn(36); c.RelativeColumn(1.2f); c.RelativeColumn(3.2f); });
+            t.Header(h =>
             {
-                t.ColumnsDefinition(c => { c.ConstantColumn(18); c.RelativeColumn(1.3f); c.ConstantColumn(44); c.RelativeColumn(1.1f); c.RelativeColumn(3); });
-                t.Header(h =>
-                {
-                    foreach (var x in new[] { "#", "AI class", "Conf.", "Outcome", "Human reviews (reviewer · version · verdict · comment)" })
-                        h.Cell().Background("#EEF3EF").Padding(2).Text(x).Bold().FontSize(8);
-                });
-                var n = 0;
-                foreach (var d in src.Detections)
-                {
-                    n++;
-                    t.Cell().Padding(2).Text(n.ToString(CultureInfo.InvariantCulture)).FontSize(8);
-                    t.Cell().Padding(2).Text(d.ClassName).FontSize(8);
-                    t.Cell().Padding(2).Text(d.Confidence.ToString("0.00", CultureInfo.InvariantCulture)).FontSize(8);
-                    t.Cell().Padding(2).Text(Outcome(d)).FontSize(8).Bold();
-                    t.Cell().Padding(2).Text(d.Reviews.Count == 0 ? "No review yet"
-                        : string.Join("\n", d.Reviews.Select(r => $"{r.ReviewerUid} · v{r.VersionNo} · {ReviewRules.Wire(r.Verdict)} · {Utc(r.AtUtc)}" +
-                                                                  (string.IsNullOrWhiteSpace(r.Comment) ? "" : $" · \"{r.Comment}\"")))).FontSize(8);
-                }
+                foreach (var x in new[] { "#", "AI class", "Conf.", "Origin", "Outcome", "Each reviewer's latest verdict (reviewer · version · verdict · time UTC · comment)" })
+                    h.Cell().Background(Soft).Padding(2).Text(x).Bold().FontSize(7.5f);
             });
+            var n = 0;
+            foreach (var d in src.Detections)
+            {
+                n++;
+                var dOrigin = Origin(d.Provenance);
+                t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(n.ToString(CultureInfo.InvariantCulture)).FontSize(8);
+                t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(d.ClassName).FontSize(8);
+                t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(d.Confidence.ToString("0.00", CultureInfo.InvariantCulture)).FontSize(8);
+                t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(dOrigin).FontSize(7.5f).Bold().FontColor(d.Provenance == InferenceProvenance.Mock ? MockFg : RealFg);
+                t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(Outcome(d)).FontSize(8).Bold();
+                t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(d.Reviews.Count == 0 ? "No review yet"
+                    : string.Join("\n", d.Reviews.Select(r => $"{r.ReviewerUid} · v{r.VersionNo} · {ReviewRules.Wire(r.Verdict)} · {Utc(r.AtUtc)}" +
+                                                              (string.IsNullOrWhiteSpace(r.Comment) ? "" : $" · \"{r.Comment}\"")))).FontSize(8);
+            }
         });
     }
 
@@ -173,24 +395,73 @@ internal static class InspectionPdf
         _ => d.Effective is { } v ? ReviewRules.Wire(v) : d.Reviews.Count == 0 ? "NOT REVIEWED" : "UNSURE / pending",
     };
 
-    /// <summary>Boxes in the stored file's own pixel grid (the same grid the AI result uses), scaled with the image.</summary>
-    private static string Boxes(EvidenceSource src)
+    /// <summary>
+    /// Boxes in the stored file's own pixel grid (the same grid the AI result uses), scaled with the image. Each box number sits
+    /// on a dark label (white text) so it stays readable on any image. MOCK evidence carries a warning strip inside the view.
+    /// </summary>
+    internal static string Boxes(EvidenceSource src)
     {
+        var w = src.Width!.Value; var h = src.Height!.Value;
+        var unit = Math.Max(w, h);
+        var stroke = unit / 220.0;
+        var font = unit / 45.0;
+        var chipH = font * 1.35;
         var sb = new StringBuilder();
-        sb.Append(CultureInfo.InvariantCulture, $"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {src.Width} {src.Height}\">");
-        var stroke = Math.Max(1.5, src.Width!.Value / 220.0);
-        var font = Math.Max(6, src.Width!.Value / 28.0);
+        sb.Append(CultureInfo.InvariantCulture, $"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\">");
         var n = 0;
         foreach (var d in src.Detections)
         {
             n++;
             sb.Append(CultureInfo.InvariantCulture,
-                $"<rect x=\"{d.XMin:0.#}\" y=\"{d.YMin:0.#}\" width=\"{d.XMax - d.XMin:0.#}\" height=\"{d.YMax - d.YMin:0.#}\" fill=\"none\" stroke=\"#FFD400\" stroke-width=\"{stroke:0.#}\"/>");
+                $"<rect x=\"{d.XMin:0.#}\" y=\"{d.YMin:0.#}\" width=\"{d.XMax - d.XMin:0.#}\" height=\"{d.YMax - d.YMin:0.#}\" fill=\"none\" stroke=\"#FFD400\" stroke-width=\"{stroke:0.##}\"/>");
+        }
+        n = 0;
+        foreach (var d in src.Detections)
+        {
+            n++;
+            var label = n.ToString(CultureInfo.InvariantCulture);
+            var chipW = font * (0.62 * label.Length + 0.7);
+            var y = d.YMin >= chipH ? d.YMin - chipH : d.YMin;
             sb.Append(CultureInfo.InvariantCulture,
-                $"<text x=\"{d.XMin + stroke:0.#}\" y=\"{d.YMin + font:0.#}\" font-size=\"{font:0.#}\" font-family=\"Arial\" font-weight=\"bold\" fill=\"#FFD400\">{n}</text>");
+                $"<rect x=\"{d.XMin:0.#}\" y=\"{y:0.#}\" width=\"{chipW:0.#}\" height=\"{chipH:0.#}\" fill=\"#0A2725\" fill-opacity=\"0.88\"/>");
+            sb.Append(CultureInfo.InvariantCulture,
+                $"<text x=\"{d.XMin + font * 0.35:0.#}\" y=\"{y + font * 1.05:0.#}\" font-size=\"{font:0.#}\" font-family=\"Lato\" font-weight=\"bold\" fill=\"#FFFFFF\">{label}</text>");
+        }
+        if (src.Provenance == InferenceProvenance.Mock)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"<rect x=\"0\" y=\"{h - font * 1.7:0.#}\" width=\"{w}\" height=\"{font * 1.7:0.#}\" fill=\"#B42318\" fill-opacity=\"0.88\"/>");
+            sb.Append(CultureInfo.InvariantCulture,
+                // ASCII only: a non-ASCII character made the whole overlay (boxes included) fail to render in the first test run
+                $"<text x=\"{font * 0.5:0.#}\" y=\"{h - font * 0.5:0.#}\" font-size=\"{font:0.#}\" font-family=\"Lato\" font-weight=\"bold\" fill=\"#FFFFFF\">SYNTHETIC MOCK - NOT AI</text>");
         }
         return sb.Append("</svg>").ToString();
     }
 
+    private static bool UsesLocalScript(ReportSnapshot s) =>
+        new[] { s.MissionName, s.Location, s.UnitCode, s.OwnerUid, s.GeneratedByUid }
+            .Concat(s.Flights.SelectMany(f => f.Evidence.Sources.SelectMany(x =>
+                new[] { x.Name, x.ModelName ?? "" }.Concat(x.Detections.SelectMany(d => new[] { d.ClassName }.Concat(d.Reviews.Select(r => r.Comment ?? "")))))))
+            .Any(t => LocalScript.IsMatch(t ?? ""));
+
     private static string Utc(DateTime t) => t.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    /// <summary>UTC stays the audit reference; Sri Lanka local time is shown next to it.</summary>
+    private static string Stamp(DateTime utc) => $"{Utc(utc)} UTC ({Utc(utc + SriLanka)} Sri Lanka, UTC+05:30)";
+
+    /// <summary>Footer form (one line): the local date is repeated only when it differs from the UTC date.</summary>
+    private static string ShortStamp(DateTime utc)
+    {
+        var local = utc + SriLanka;
+        var l = local.Date == utc.Date ? local.ToString("HH:mm", CultureInfo.InvariantCulture) : Utc(local);
+        return $"{Utc(utc)} UTC ({l} Sri Lanka)";
+    }
+
+    private static byte[] Asset(string name)
+    {
+        using var s = typeof(InspectionPdf).Assembly.GetManifestResourceStream($"AeroGuard.Report.{name}")
+                      ?? throw new InvalidOperationException($"Report asset {name} is not embedded.");
+        using var m = new MemoryStream();
+        s.CopyTo(m);
+        return m.ToArray();
+    }
 }
