@@ -48,6 +48,13 @@ internal static class InspectionPdf
 
     public static byte[] Render(ReportSnapshot s, Func<string, byte[]> readStored) => Build(s, readStored).GeneratePdf();
 
+    /// <summary>
+    /// D33 (Abi, 26 Nov): the AI class "Breeding Place" is printed as "Potential Breeding Place" (AI findings are potential risks only).
+    /// Display only: the stored class name and ID stay as the model returned them. Same rule as the frontend's classLabel.
+    /// </summary>
+    internal static string ClassLabel(string name) =>
+        string.Equals(name.Trim(), "Breeding Place", StringComparison.OrdinalIgnoreCase) ? "Potential Breeding Place" : name;
+
     /// <summary>The document itself (tests render it to PDF and to page images).</summary>
     public static IDocument Build(ReportSnapshot s, Func<string, byte[]> readStored)
     {
@@ -377,7 +384,7 @@ internal static class InspectionPdf
                 n++;
                 var dOrigin = Origin(d.Provenance);
                 t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(n.ToString(CultureInfo.InvariantCulture)).FontSize(8);
-                t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(d.ClassName).FontSize(8);
+                t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(ClassLabel(d.ClassName)).FontSize(8);
                 t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(d.Confidence.ToString("0.00", CultureInfo.InvariantCulture)).FontSize(8);
                 t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(dOrigin).FontSize(7.5f).Bold().FontColor(d.Provenance == InferenceProvenance.Mock ? MockFg : RealFg);
                 t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(Outcome(d)).FontSize(8).Bold();

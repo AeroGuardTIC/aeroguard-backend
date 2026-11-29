@@ -83,6 +83,11 @@ public class InspectionPdfRenderTests
     // ---------- tests ----------
 
     [Fact]
+    public void D33_Breeding_Place_is_printed_as_Potential_Breeding_Place_and_other_classes_stay() =>
+        Assert.Equal(["Potential Breeding Place", "Potential Breeding Place", "Tire", "FIXTURE_CLASS_A"],
+            new[] { "Breeding Place", " breeding place ", "Tire", "FIXTURE_CLASS_A" }.Select(InspectionPdf.ClassLabel));
+
+    [Fact]
     public void Empty_DRAFT_renders_on_one_page_with_the_no_evidence_blocker()
     {
         var s = Snapshot("empty DRAFT", ReportKind.Draft, [Flight("AG-M-FIXTURE-F01", "Planned", 0, []), Flight("AG-M-FIXTURE-F02", "Planned", 0, [])]);
@@ -97,7 +102,7 @@ public class InspectionPdfRenderTests
         var f1 = Flight("AG-M-FIXTURE-F01", "Uploaded", 4,
         [
             Source("pond-edge.png", 832, 464, AnalysisAttemptState.Completed, R,
-                [Det(R, 120, 90, 160, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.Correct, "Water-holding container, fixture comment")]),
+                [Det(R, 120, 90, 160, "Breeding Place", reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.Correct, "Water-holding container, fixture comment")]), // D33 label in the preview
                  Det(R, 480, 200, 120, "FIXTURE_CLASS_B", 0.41)]),
             Source("roof-gutter.png", 832, 464, AnalysisAttemptState.Completed, R),
             Source("blurred.png", 832, 464, AnalysisAttemptState.Failed, R),
