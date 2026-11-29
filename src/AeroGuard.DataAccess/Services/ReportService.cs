@@ -197,7 +197,7 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
     private static string Manifest(ReadinessCounts c, IReadOnlyList<ReadinessItem> blockers, IReadOnlyList<ReadinessItem> disclosures, List<ReportFlight> flights) =>
         JsonSerializer.Serialize(new
         {
-            policy = "report-v1-2026-11-21", counts = c, blockers, disclosures,
+            policy = "report-v1-2026-11-21", template = InspectionPdf.TemplateId, counts = c, blockers, disclosures,
             flights = flights.Select(f => new
             {
                 f.Code, f.State,

@@ -11,6 +11,13 @@
     <PackageReference Include="QuestPDF" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- pdf-v2 report branding (AG header mark + pre-faded watermark), generated from the approved AG artwork -->
+    <EmbeddedResource Include="Reports\Assets\*.png" LogicalName="AeroGuard.Report.%(Filename)%(Extension)" />
+    <!-- synthetic render tests build ReportSnapshot fixtures directly -->
+    <InternalsVisibleTo Include="AeroGuard.Api.Tests" />
+  </ItemGroup>
+
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
