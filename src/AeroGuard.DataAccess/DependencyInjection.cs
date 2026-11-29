@@ -88,6 +88,16 @@ public static class DependencyInjection
                     new HttpClient { BaseAddress = new Uri(ai.FastApi.BaseUrl), Timeout = Timeout.InfiniteTimeSpan }, ai.FastApi);
             return new UnavailableInferenceAdapter();
         });
+        // Location search (prototype, Abi 25 Nov): self-hosted Photon only; an empty URL answers 503 instead of searching.
+        services.Configure<AeroGuard.Business.Places.GeocodingOptions>(config.GetSection(AeroGuard.Business.Places.GeocodingOptions.Section));
+        services.TryAddSingleton<AeroGuard.Business.Places.IPlaceSearch>(sp =>
+        {
+            var geocoding = sp.GetRequiredService<IOptions<AeroGuard.Business.Places.GeocodingOptions>>().Value;
+            return new PhotonPlaceSearch(new HttpClient
+            {
+                BaseAddress = string.IsNullOrWhiteSpace(geocoding.PhotonBaseUrl) ? null : new Uri(geocoding.PhotonBaseUrl.TrimEnd('/') + "/"),
+            }, geocoding);
+        });
         services.AddScoped<IAnalysisService, AnalysisService>();
         services.AddScoped<AnalysisProcessor>();
         services.AddScoped<FlightProgress>();

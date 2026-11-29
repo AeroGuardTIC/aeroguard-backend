@@ -21,6 +21,7 @@ public static class ApiProblems
         ServiceError.PayloadTooLarge => Create(StatusCodes.Status413PayloadTooLarge, "MEDIA_TOO_LARGE", "File too large", detail),
         ServiceError.UnsupportedMedia => Create(StatusCodes.Status415UnsupportedMediaType, "MEDIA_UNSUPPORTED", "Unsupported media", detail),
         ServiceError.InvalidMedia => Create(StatusCodes.Status422UnprocessableEntity, "MEDIA_INVALID", "Invalid media", detail),
+        ServiceError.Unavailable => Create(StatusCodes.Status503ServiceUnavailable, "SERVICE_UNAVAILABLE", "Service unavailable", detail),
         _ => Create(StatusCodes.Status500InternalServerError, "INTERNAL_ERROR", "Unexpected error", null),
     };
 

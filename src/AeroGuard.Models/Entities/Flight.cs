@@ -16,6 +16,13 @@ public class Flight
     public string? Name { get; set; }
     public FlightState State { get; set; }
     public string? Notes { get; set; }
+    // Migration #9 / D1: the flight site the operator chose or pinned (never drone GPS). All null = no site recorded.
+    public string? SiteName { get; set; }
+    public string? SiteAddress { get; set; }
+    public decimal? SiteLat { get; set; }
+    public decimal? SiteLon { get; set; }
+    public string? SiteSource { get; set; }
+    public string? SiteOsmRef { get; set; }
     public DateTime? CapturedAtUtc { get; set; }
     public Guid CreatedByUserId { get; set; }
     public DateTime CreatedAtUtc { get; set; }

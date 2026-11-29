@@ -100,7 +100,19 @@ builder.Services.AddRateLimiter(o =>
             Window = TimeSpan.FromMinutes(1),
             QueueLimit = 0,
         }));
+    // Typing sends one search per pause (the UI waits ~250 ms), so a person stays far below this.
+    // shortcut: partitioned by client IP because the limiter runs before authentication; several PHIs behind one
+    // office NAT share it. Move to a per-user partition (limiter after UseAuthentication) before production.
+    o.AddPolicy(RateLimitPolicies.Places, http => RateLimitPartition.GetFixedWindowLimiter(
+        http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = http.RequestServices.GetRequiredService<IConfiguration>().GetValue("RateLimiting:PlacesPermitPerMinute", 120),
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+        }));
 });
+builder.Services.Configure<AeroGuard.Api.Controllers.MapTilesOptions>(builder.Configuration.GetSection(AeroGuard.Api.Controllers.MapTilesOptions.Section));
 
 // ---- CORS for the Angular app: explicit origins only, credentials allowed for the refresh cookie ----
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];

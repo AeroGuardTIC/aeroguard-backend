@@ -550,6 +550,30 @@ namespace AeroGuard.DataAccess.Data.Migrations
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("rowversion");
 
+                    b.Property<string>("SiteAddress")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<decimal?>("SiteLat")
+                        .HasPrecision(9, 6)
+                        .HasColumnType("decimal(9,6)");
+
+                    b.Property<decimal?>("SiteLon")
+                        .HasPrecision(9, 6)
+                        .HasColumnType("decimal(9,6)");
+
+                    b.Property<string>("SiteName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("SiteOsmRef")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("SiteSource")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
                     b.Property<string>("State")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -571,7 +595,12 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.HasIndex("MissionId", "FlightNo")
                         .IsUnique();
 
-                    b.ToTable("Flights");
+                    b.ToTable("Flights", t =>
+                        {
+                            t.HasCheckConstraint("CK_Flights_Site_OsmRef", "[SiteOsmRef] IS NULL OR [SiteSource] = 'GEOCODER'");
+
+                            t.HasCheckConstraint("CK_Flights_Site_Point", "([SiteLat] IS NULL AND [SiteLon] IS NULL AND [SiteSource] IS NULL) OR ([SiteLat] BETWEEN 5.5 AND 10.2 AND [SiteLon] BETWEEN 79.3 AND 82.2 AND [SiteSource] IN ('GEOCODER','MAP_PIN'))");
+                        });
                 });
 
             modelBuilder.Entity("AeroGuard.Models.Entities.IdempotencyRecord", b =>
@@ -802,10 +831,38 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.Property<Guid>("CreatedByUserId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("LocationAddress")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("LocationDataVersion")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<decimal?>("LocationLat")
+                        .HasPrecision(9, 6)
+                        .HasColumnType("decimal(9,6)");
+
+                    b.Property<decimal?>("LocationLon")
+                        .HasPrecision(9, 6)
+                        .HasColumnType("decimal(9,6)");
+
                     b.Property<string>("LocationName")
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("LocationOsmRef")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("LocationPlaceName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("LocationSource")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
 
                     b.Property<DateOnly>("MissionDate")
                         .HasColumnType("date");
@@ -848,7 +905,12 @@ namespace AeroGuard.DataAccess.Data.Migrations
 
                     b.HasIndex("OrganizationUnitId", "State", "CreatedAtUtc");
 
-                    b.ToTable("Missions");
+                    b.ToTable("Missions", t =>
+                        {
+                            t.HasCheckConstraint("CK_Missions_Location_OsmRef", "[LocationOsmRef] IS NULL OR [LocationSource] = 'GEOCODER'");
+
+                            t.HasCheckConstraint("CK_Missions_Location_Point", "([LocationLat] IS NULL AND [LocationLon] IS NULL AND [LocationSource] IS NULL) OR ([LocationLat] BETWEEN 5.5 AND 10.2 AND [LocationLon] BETWEEN 79.3 AND 82.2 AND [LocationSource] IN ('GEOCODER','MAP_PIN'))");
+                        });
                 });
 
             modelBuilder.Entity("AeroGuard.Models.Entities.MissionFlightCounter", b =>

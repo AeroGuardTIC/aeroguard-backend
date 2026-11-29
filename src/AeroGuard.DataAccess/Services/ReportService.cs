@@ -35,6 +35,11 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
     /// A unit whose only SPHI owns the mission has no eligible signatory, so FINAL stays blocked (as the C-06 single-SPHI rule).
     /// The signing SPHI is recorded on the report row, in the audit event and on the PDF.
     /// </summary>
+    // C-03: the named location plus its recorded coordinates, or a clear "Location unavailable" (never drone GPS).
+    private static string LocationLine(Mission m) => m.LocationLat is { } lat && m.LocationLon is { } lon
+        ? $"{m.LocationName} · {lat.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture)}, {lon.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture)} ({(m.LocationSource == AeroGuard.Business.Missions.LocationRules.MapPin ? "map pin" : "chosen place")}; not drone GPS)"
+        : $"{m.LocationName} · Location unavailable (no coordinates recorded)";
+
     private static bool MaySignOffFinal(OperationalActor actor, Mission mission) => actor.IsSphi && mission.CreatedByUserId != actor.Id;
 
     public async Task<ServiceResult<IReadOnlyList<ReportDto>>> ListAsync(Guid actorId, string missionCode, CancellationToken ct = default)
@@ -81,7 +86,7 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
         var unitCode = await db.OrganizationUnits.Where(o => o.Id == mission.OrganizationUnitId).Select(o => o.Code).SingleAsync(ct);
         var containsMock = counts.MockSources > 0;
         var snapshot = new ReportSnapshot(code, version, k.Value, now, people.Single(p => p.Id == actor!.Id).PublicUid,
-            mission.Code, mission.Name, mission.LocationName, mission.MissionDate, state.ToString(),
+            mission.Code, mission.Name, LocationLine(mission), mission.MissionDate, state.ToString(),
             people.Single(p => p.Id == mission.CreatedByUserId).PublicUid, unitCode, blockers, disclosures, counts, flights, containsMock);
 
         var pdf = InspectionPdf.Render(snapshot, ReadAll);
