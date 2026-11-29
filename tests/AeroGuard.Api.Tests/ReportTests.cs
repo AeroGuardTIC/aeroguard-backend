@@ -53,7 +53,11 @@ public class ReportTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
         Assert.Contains(before.Blockers, b => b.Code == "MOCK");   // C-04 4.3
         Assert.Contains(before.Disclosures, d => d.Code == "D35_V1");
 
-        var refused = await GenerateAsync(owner, mission.Code, "FINAL");
+        Assert.False(before.CanSignOffFinal); // C-04 4.4: the owner prepares; it never signs off FINAL
+        Assert.Equal(HttpStatusCode.Forbidden, (await GenerateAsync(owner, mission.Code, "FINAL")).StatusCode);
+        var sphi = await LoginAsync(await Factory.CreateUserAsync(RoleKeys.Sphi));
+        Assert.True((await ReadinessAsync(sphi, mission.Code)).CanSignOffFinal);
+        var refused = await GenerateAsync(sphi, mission.Code, "FINAL"); // an eligible signatory is still refused while evidence is not ready
         Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
         Assert.Equal("INVALID_STATE", await CodeAsync(refused));
 
@@ -76,7 +80,7 @@ public class ReportTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
         var reviewed = await ReadinessAsync(owner, mission.Code);
         Assert.False(reviewed.CanGenerateFinal);
         Assert.Equal(["MOCK"], reviewed.Blockers.Select(b => b.Code));
-        Assert.Equal(HttpStatusCode.Conflict, (await GenerateAsync(owner, mission.Code, "FINAL")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await GenerateAsync(sphi, mission.Code, "FINAL")).StatusCode);
         var draft2 = await GenerateAsync(owner, mission.Code, "DRAFT");
         Assert.Equal(HttpStatusCode.Created, draft2.StatusCode);
         var f2 = (await draft2.Content.ReadFromJsonAsync<ReportDto>())!;
@@ -109,6 +113,30 @@ public class ReportTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
     }
 
     [Fact]
+    public async Task Single_SPHI_rule_the_only_SPHI_who_reviewed_cannot_resolve_so_the_dispute_stays_open_and_FINAL_stays_blocked() // C-06
+    {
+        var unit = await Factory.CreateUnitAsync();
+        var (owner, mission, _, detections) = await ArrangeAsync(unit);
+        await ReviewAllAsync(owner, detections);
+        var only = await LoginAsync(await Factory.CreateUserAsync(RoleKeys.Sphi, unitCode: unit)); // the unit's only SPHI
+        await ReviewAsync(only, detections[0].Id, "FALSE_POSITIVE", 0);
+        var queue = (await (await SendAsync(only, HttpMethod.Get, "/api/v1/review-disputes?state=Open")).Content.ReadFromJsonAsync<List<Business.Review.DisputeDto>>())!;
+        var dispute = Assert.Single(queue, d => d.DetectionId == detections[0].Id);
+        Assert.True(dispute.CallerReviewed);
+        var self = await SendAsync(only, HttpMethod.Post, $"/api/v1/review-disputes/{dispute.Id}/resolution",
+            new { effectiveVerdict = "CORRECT", reason = "my own call", expectedVersion = dispute.Version });
+        Assert.Equal(HttpStatusCode.Forbidden, self.StatusCode); // no self-resolution, and nothing resolves it automatically
+        // An SPHI of another unit cannot even see it (cross-unit review needs your separate authorization).
+        var foreign = await LoginAsync(await Factory.CreateUserAsync(RoleKeys.Sphi));
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(foreign, HttpMethod.Get, $"/api/v1/review-disputes/{dispute.Id}")).StatusCode);
+        var r = await ReadinessAsync(only, mission.Code);
+        Assert.Equal(1, r.Counts.OpenDisputes);
+        Assert.Contains(r.Blockers, b => b.Code == "OPEN_DISPUTE");
+        Assert.False(r.CanGenerateFinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await GenerateAsync(only, mission.Code, "FINAL")).StatusCode);
+    }
+
+    [Fact]
     public async Task A_failed_item_blocks_FINAL() // C-04 4.2 (was a disclosure in report V1)
     {
         var (owner, mission, flight, detections) = await ArrangeAsync(failedItem: true);
@@ -116,7 +144,8 @@ public class ReportTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
         var r = await ReadinessAsync(owner, mission.Code);
         Assert.Equal(1, r.Counts.SourcesFailed);
         Assert.Contains(r.Blockers, b => b.Code == "AI_FAILED");
-        Assert.Equal(HttpStatusCode.Conflict, (await GenerateAsync(owner, mission.Code, "FINAL")).StatusCode);
+        var sphi = await LoginAsync(await Factory.CreateUserAsync(RoleKeys.Sphi));
+        Assert.Equal(HttpStatusCode.Conflict, (await GenerateAsync(sphi, mission.Code, "FINAL")).StatusCode);
         // The flight lifecycle still does not advance on a failed item (S07).
         var f = (await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/flights/{flight.Code}")).Content.ReadFromJsonAsync<FlightDto>())!;
         Assert.Equal("Uploaded", f.State);
@@ -175,29 +204,65 @@ public class ReportFinalTests : AnalysisTestBase, IClassFixture<ScriptedAiFactor
     private Task<HttpResponseMessage> GenerateAsync(Session s, string mission, string kind) =>
         SendAsync(s, HttpMethod.Post, $"/api/v1/missions/{mission}/reports", new { kind });
 
-    [Fact]
-    public async Task Reviewed_non_MOCK_evidence_reaches_FINAL_and_a_flight_without_evidence_blocks_it_again()
+    /// <summary>A mission owned by a <paramref name="role"/> of <paramref name="unit"/>, every REAL-labelled finding reviewed CORRECT.</summary>
+    private async Task<(Session Owner, MissionDto Mission)> ReviewedMissionAsync(string? unit = null, string role = RoleKeys.Phi)
     {
-        var (owner, _, mission, flight) = await ArrangeFlightAsync();
+        var (owner, _, mission, flight) = await ArrangeFlightAsync(unit, role);
         await UploadPngAsync(owner, flight.Code, 111, 80, 60);
         var job = await CreateJobAsync(owner, flight.Code, All);
         await DrainAsync(job.Id);
         foreach (var d in await DetectionsAsync(owner, job.Id))
             Assert.Equal(HttpStatusCode.OK, (await SendAsync(owner, HttpMethod.Post, $"/api/v1/detections/{d.Id}/reviews", new { verdict = "CORRECT", expectedVersion = 0 })).StatusCode);
+        return (owner, mission);
+    }
 
+    [Fact]
+    public async Task Reviewed_non_MOCK_evidence_reaches_FINAL_only_through_an_independent_SPHI_sign_off_and_an_empty_flight_blocks_it_again()
+    {
+        var (owner, mission) = await ReviewedMissionAsync();
         var ready = await ReadinessAsync(owner, mission.Code);
-        Assert.True(ready.CanGenerateFinal);
         Assert.Empty(ready.Blockers);
-        var final = await GenerateAsync(owner, mission.Code, "FINAL");
+        Assert.Equal((false, false), (ready.CanSignOffFinal, ready.CanGenerateFinal)); // C-04 4.4: the PHI owner prepares only
+        Assert.Equal(HttpStatusCode.Forbidden, (await GenerateAsync(owner, mission.Code, "FINAL")).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await GenerateAsync(owner, mission.Code, "DRAFT")).StatusCode);
+
+        var sphiUser = await Factory.CreateUserAsync(RoleKeys.Sphi);
+        var sphi = await LoginAsync(sphiUser);
+        var signer = await ReadinessAsync(sphi, mission.Code);
+        Assert.Equal((true, true), (signer.CanSignOffFinal, signer.CanGenerateFinal));
+        var final = await GenerateAsync(sphi, mission.Code, "FINAL");
         Assert.Equal(HttpStatusCode.Created, final.StatusCode);
         var f = (await final.Content.ReadFromJsonAsync<ReportDto>())!;
-        Assert.Equal(("FINAL", false), (f.Kind, f.ContainsMock));
+        Assert.Equal(("FINAL", false, sphiUser.PublicUid), (f.Kind, f.ContainsMock, f.CreatedByPublicUid));
+        // Traceable: the audit event names the signing SPHI and marks the sign-off.
+        var audit = WithDb(db => db.OperationalAuditEvents.Where(e => e.Action == "INSPECTION_REPORT_GENERATED" && e.Detail!.StartsWith(f.Code + " FINAL"))
+            .Select(e => new { e.ActorUserId, e.Detail }).Single());
+        Assert.Equal(sphiUser.Id, audit.ActorUserId);
+        Assert.EndsWith("SPHI-SIGN-OFF", audit.Detail);
 
-        // C-04 4.2: a new flight with no evidence blocks the next FINAL.
+        // C-04 4.2: a new flight with no evidence blocks the next FINAL, also for the signatory.
         Assert.Equal(HttpStatusCode.Created, (await SendAsync(owner, HttpMethod.Post, $"/api/v1/missions/{mission.Code}/flights", new { notes = "no evidence yet" })).StatusCode);
-        var blocked = await ReadinessAsync(owner, mission.Code);
-        Assert.Equal(["EMPTY_FLIGHT"], blocked.Blockers.Select(b => b.Code));
-        Assert.Equal(HttpStatusCode.Conflict, (await GenerateAsync(owner, mission.Code, "FINAL")).StatusCode);
+        Assert.Equal(["EMPTY_FLIGHT"], (await ReadinessAsync(sphi, mission.Code)).Blockers.Select(b => b.Code));
+        Assert.Equal(HttpStatusCode.Conflict, (await GenerateAsync(sphi, mission.Code, "FINAL")).StatusCode);
+    }
+
+    [Fact]
+    public async Task An_SPHI_never_signs_off_its_own_mission_and_a_unit_whose_only_SPHI_owns_it_has_no_FINAL() // Abi 29 Nov item 4
+    {
+        var unit = await Factory.CreateUnitAsync();
+        var (owner, mission) = await ReviewedMissionAsync(unit, RoleKeys.Sphi);
+        var own = await ReadinessAsync(owner, mission.Code);
+        Assert.Empty(own.Blockers);
+        Assert.Equal((false, false), (own.CanSignOffFinal, own.CanGenerateFinal));
+        Assert.Equal(HttpStatusCode.Forbidden, (await GenerateAsync(owner, mission.Code, "FINAL")).StatusCode);
+        // No other SPHI in the unit, and an SPHI of another unit cannot see the mission: FINAL stays blocked.
+        var foreign = await LoginAsync(await Factory.CreateUserAsync(RoleKeys.Sphi));
+        Assert.Equal(HttpStatusCode.NotFound, (await GenerateAsync(foreign, mission.Code, "FINAL")).StatusCode);
+
+        // A second SPHI of the unit can sign off.
+        var second = await LoginAsync(await Factory.CreateUserAsync(RoleKeys.Sphi, unitCode: unit));
+        Assert.True((await ReadinessAsync(second, mission.Code)).CanGenerateFinal);
+        Assert.Equal(HttpStatusCode.Created, (await GenerateAsync(second, mission.Code, "FINAL")).StatusCode);
     }
 }
 

@@ -14,9 +14,10 @@ public record ReadinessCounts(
 
 public record ReadinessItem(string Code, string Text);
 
+/// <summary><c>CanSignOffFinal</c>: the caller is an SPHI of the mission's unit who does not own it (C-04 4.4), whatever the evidence state.</summary>
 public record ReportReadinessDto(
     string MissionCode, string MissionState, bool CanGenerate, bool CanGenerateDraft, bool CanGenerateFinal,
-    IReadOnlyList<ReadinessItem> Blockers, IReadOnlyList<ReadinessItem> Disclosures, ReadinessCounts Counts);
+    IReadOnlyList<ReadinessItem> Blockers, IReadOnlyList<ReadinessItem> Disclosures, ReadinessCounts Counts, bool CanSignOffFinal);
 
 public record ReportDto(
     Guid Id, string Code, string MissionCode, int VersionNo, string Kind, DateTime CreatedAtUtc, string CreatedByPublicUid,

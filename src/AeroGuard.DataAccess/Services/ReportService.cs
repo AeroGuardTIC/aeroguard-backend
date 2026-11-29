@@ -26,8 +26,16 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
             return fail;
         var (_, counts, blockers, disclosures) = await EvaluateAsync(mission!, ct);
         var mayGenerate = OperationalScope.CanManage(await OperationalScope.AccessAsync(db, actor!, mission!.Id, ct));
-        return ServiceResult<ReportReadinessDto>.Ok(Readiness(mission, counts, blockers, disclosures, mayGenerate));
+        return ServiceResult<ReportReadinessDto>.Ok(Readiness(mission, counts, blockers, disclosures, mayGenerate, MaySignOffFinal(actor!, mission)));
     }
+
+    /// <summary>
+    /// C-04 4.4 (Abi, 26/29 Nov): generating the operational FINAL IS the supervisory sign-off. Only an SPHI of the mission's unit
+    /// (visibility already restricts to the unit) who does not own the mission may do it; the owner, PHI or SPHI, prepares DRAFTs.
+    /// A unit whose only SPHI owns the mission has no eligible signatory, so FINAL stays blocked (as the C-06 single-SPHI rule).
+    /// The signing SPHI is recorded on the report row, in the audit event and on the PDF.
+    /// </summary>
+    private static bool MaySignOffFinal(OperationalActor actor, Mission mission) => actor.IsSphi && mission.CreatedByUserId != actor.Id;
 
     public async Task<ServiceResult<IReadOnlyList<ReportDto>>> ListAsync(Guid actorId, string missionCode, CancellationToken ct = default)
     {
@@ -48,6 +56,9 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
         // S06 §06.6 / RPT-G06: Editor Inspection generation is default-deny; Viewers only read.
         if (!OperationalScope.CanManage(await OperationalScope.AccessAsync(db, actor!, mission!.Id, ct)))
             return ServiceResult<ReportDto>.Fail(ServiceError.Forbidden);
+        if (k == ReportKind.Final && !MaySignOffFinal(actor!, mission))
+            return ServiceResult<ReportDto>.Fail(ServiceError.Forbidden,
+                "FINAL is the supervisory sign-off of an SPHI of this unit who does not own the mission. The owner prepares DRAFTs.");
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // Same mission lock as flight creation/transitions: serializes version numbers and flight completion.
@@ -90,7 +101,8 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
             db.OperationalAuditEvents.Add(new OperationalAuditEvent
             {
                 OrganizationUnitId = mission.OrganizationUnitId, MissionId = mission.Id, Action = "INSPECTION_REPORT_GENERATED",
-                ActorUserId = actor.Id, OccurredAtUtc = now, Detail = $"{code} {k.Value.ToString().ToUpperInvariant()} sha256={Convert.ToHexString(sha).ToLowerInvariant()}",
+                ActorUserId = actor.Id, OccurredAtUtc = now, Detail = $"{code} {k.Value.ToString().ToUpperInvariant()} sha256={Convert.ToHexString(sha).ToLowerInvariant()}"
+                    + (k == ReportKind.Final ? " SPHI-SIGN-OFF" : ""),
             });
             if (mission.CreatedByUserId != actor.Id)
                 Notifier.Add(db, [mission.CreatedByUserId], "REPORT", $"Inspection {k.Value.ToString().ToUpperInvariant()} {code} was generated for your mission.", "/reports", mission.Id, now);
@@ -178,11 +190,11 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
             sources.Count(s => s.Provenance == InferenceProvenance.Mock));
     }
 
-    private static ReportReadinessDto Readiness(Mission m, ReadinessCounts c, IReadOnlyList<ReadinessItem> blockers, IReadOnlyList<ReadinessItem> disclosures, bool mayGenerate)
+    private static ReportReadinessDto Readiness(Mission m, ReadinessCounts c, IReadOnlyList<ReadinessItem> blockers, IReadOnlyList<ReadinessItem> disclosures, bool mayGenerate, bool maySignOff)
     {
         // Source readiness and the actor's right are separate (S10 §10.4); both must hold for an enabled button.
         var can = mayGenerate && ReportReadiness.MissionAllowsGeneration(m.State);
-        return new ReportReadinessDto(m.Code, m.State.ToString(), can, can, can && blockers.Count == 0, blockers, disclosures, c);
+        return new ReportReadinessDto(m.Code, m.State.ToString(), can, can, can && maySignOff && blockers.Count == 0, blockers, disclosures, c, maySignOff);
     }
 
     private byte[] ReadAll(string key)
