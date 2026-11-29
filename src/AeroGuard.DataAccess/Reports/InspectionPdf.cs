@@ -338,7 +338,8 @@ internal static class InspectionPdf
     /// <summary>Model name and version as recorded. Only MOCK may say "none (MOCK)"; a REAL result without a name says so plainly.</summary>
     private static string Model(EvidenceSource x) =>
         (x.ModelName ?? (x.Provenance == InferenceProvenance.Mock ? "none (MOCK)" : "not recorded")) +
-        (x.ModelVersion is { Length: > 0 } v ? $" · version {v}" : "");
+        (x.ModelVersion is { Length: > 0 } v ? $" · version {v}" : "") +
+        (x.CheckpointSha256 is { Length: 64 } c ? $" · checkpoint SHA-256 {c[..8]}…{c[^4..]}" : "");
 
     private static string Origin(InferenceProvenance? p) => p switch { InferenceProvenance.Real => "REAL", InferenceProvenance.Mock => "MOCK", _ => "UNKNOWN" };
 

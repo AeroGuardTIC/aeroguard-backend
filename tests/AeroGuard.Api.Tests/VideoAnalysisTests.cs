@@ -114,10 +114,35 @@ public class FastApiInferenceAdapterTests
     private static (FastApiInferenceAdapter, Handler) Adapter(HttpStatusCode status, string json) =>
         Adapter(_ => Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") }));
 
-    private static (FastApiInferenceAdapter, Handler) Adapter(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond)
+    private static (FastApiInferenceAdapter, Handler) Adapter(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond, FastApiInferenceOptions? options = null)
     {
         var handler = new Handler(respond);
-        return (new FastApiInferenceAdapter(new HttpClient(handler) { BaseAddress = new Uri(Options.BaseUrl) }, Options), handler);
+        return (new FastApiInferenceAdapter(new HttpClient(handler) { BaseAddress = new Uri(Options.BaseUrl) }, options ?? Options), handler);
+    }
+
+    // Exp05 identity as in Kayal's Step188 package (model_info.json); the reference responses carry both hashes.
+    private const string Exp05 = "d9502908fd0eb73a61286692666dc04293c5802fbe9ed864485938d380ede390";
+    private const string ClassMap = "b7443b823eed259ac2d9cdebe327fb63bd1601a599b092d99669c079c482887b";
+
+    private static Func<HttpRequestMessage, Task<HttpResponseMessage>> Reply(InferenceRequest r, string checkpoint) => _ =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($$"""
+            { "requestId": "{{r.AnalysisAttemptId}}", "model": { "name": "aeroguard-exp05-personal", "version": "exp05-test",
+              "checkpointSha256": "{{checkpoint}}", "classMapSha256": "{{ClassMap}}" }, "detections": [] }
+            """, Encoding.UTF8, "application/json") });
+
+    [Fact]
+    public async Task The_reported_checkpoint_and_class_map_hashes_are_kept_and_a_pinned_checkpoint_refuses_any_other_model()
+    {
+        var r = Request();
+        var (plain, _) = Adapter(Reply(r, Exp05.ToUpperInvariant()));
+        var result = await plain.InferAsync(r, CancellationToken.None);
+        Assert.Equal((Exp05, ClassMap), (result.CheckpointSha256, result.ClassMapSha256)); // stored lower-case
+
+        var pinned = new FastApiInferenceOptions { BaseUrl = Options.BaseUrl, ApiKey = Options.ApiKey, ExpectedCheckpointSha256 = Exp05 };
+        Assert.Equal(Exp05, (await Adapter(Reply(r, Exp05), pinned).Item1.InferAsync(r, CancellationToken.None)).CheckpointSha256);
+        var other = await Assert.ThrowsAsync<PermanentInferenceException>(() => Adapter(Reply(r, new string('a', 64)), pinned).Item1.InferAsync(r, CancellationToken.None));
+        Assert.Contains("MODEL_CHECKPOINT_MISMATCH", other.Message);
+        await Assert.ThrowsAsync<PermanentInferenceException>(() => Adapter(Reply(r, "not-a-hash"), null).Item1.InferAsync(r, CancellationToken.None));
     }
 
     private static InferenceRequest Request(Guid? id = null) =>

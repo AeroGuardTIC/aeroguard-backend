@@ -250,7 +250,14 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
 
         builder.Entity<AnalysisAttempt>(e =>
         {
-            e.ToTable(t => t.HasTrigger("TR_AnalysisAttempts_Guard"));
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_AnalysisAttempts_Guard");
+                t.HasCheckConstraint("CK_AnalysisAttempts_CheckpointSha256", "[CheckpointSha256] IS NULL OR (LEN([CheckpointSha256]) = 64 AND [CheckpointSha256] NOT LIKE '%[^0-9a-f]%')");
+                t.HasCheckConstraint("CK_AnalysisAttempts_ClassMapSha256", "[ClassMapSha256] IS NULL OR (LEN([ClassMapSha256]) = 64 AND [ClassMapSha256] NOT LIKE '%[^0-9a-f]%')");
+            });
+            e.Property(x => x.CheckpointSha256).HasMaxLength(64).IsUnicode(false);
+            e.Property(x => x.ClassMapSha256).HasMaxLength(64).IsUnicode(false);
             e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);
             e.Property(x => x.Provenance).HasConversion<string>().HasMaxLength(10);
             e.Property(x => x.EngineName).HasMaxLength(100);

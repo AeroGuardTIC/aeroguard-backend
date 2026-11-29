@@ -10,7 +10,8 @@ public record CreateAnalysisJobRequest(string? SelectionMode, IReadOnlyList<Guid
 public record AnalysisAttemptDto(
     Guid Id, int AttemptNumber, string State, int DeliveryCount, string? Provenance, string? EngineName,
     string? ModelName, string? ModelVersion, int? ImageWidth, int? ImageHeight, int? DetectionCount,
-    string? FailureCode, string? FailureDetail, DateTime CreatedAtUtc, DateTime? StartedAtUtc, DateTime? FinishedAtUtc);
+    string? FailureCode, string? FailureDetail, DateTime CreatedAtUtc, DateTime? StartedAtUtc, DateTime? FinishedAtUtc,
+    string? CheckpointSha256 = null, string? ClassMapSha256 = null);
 
 public record AnalysisItemDto(Guid Id, int Ordinal, Guid? MediaId, Guid? FrameId, string SourceSha256, IReadOnlyList<AnalysisAttemptDto> Attempts);
 
@@ -51,7 +52,8 @@ public record InferenceRequest(Guid AnalysisAttemptId, ReadOnlyMemory<byte> Imag
 public record InferenceDetection(int LocalIndex, int ClassId, string ClassName, double Confidence, double XMin, double YMin, double XMax, double YMax);
 
 /// <summary>ModelName/ModelVersion only when the engine actually knows them; never guessed.</summary>
-public record InferenceResult(IReadOnlyList<InferenceDetection> Detections, string? ModelName, string? ModelVersion);
+public record InferenceResult(IReadOnlyList<InferenceDetection> Detections, string? ModelName, string? ModelVersion,
+    string? CheckpointSha256 = null, string? ClassMapSha256 = null);
 
 /// <summary>
 /// AI inference engine. The MOCK implementation is synthetic; a REAL adapter (Kayal's FastAPI YOLO11) will be added
@@ -139,4 +141,9 @@ public class FastApiInferenceOptions
     /// <summary>Prefix before the key; empty sends the raw key (for a custom header such as X-Api-Key).</summary>
     public string ApiKeyScheme { get; set; } = "Bearer";
     public string InferPath { get; set; } = "/v1/infer";
+    /// <summary>
+    /// Optional pin of the approved checkpoint (for the 30 Nov integration: Exp05 d9502908…e390). When set, a response that
+    /// reports another checkpoint, or none, fails permanently (MODEL_CHECKPOINT_MISMATCH): no result of another model is stored.
+    /// </summary>
+    public string? ExpectedCheckpointSha256 { get; set; }
 }

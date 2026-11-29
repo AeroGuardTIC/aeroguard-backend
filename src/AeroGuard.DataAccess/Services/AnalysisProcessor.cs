@@ -118,6 +118,8 @@ SELECT Id, DeliveryCount FROM @claimed;").ToListAsync(ct);
             .SetProperty(a => a.EngineName, adapter.EngineName)
             .SetProperty(a => a.ModelName, result.ModelName)
             .SetProperty(a => a.ModelVersion, result.ModelVersion)
+            .SetProperty(a => a.CheckpointSha256, result.CheckpointSha256) // as reported by the engine, verified format
+            .SetProperty(a => a.ClassMapSha256, result.ClassMapSha256)
             .SetProperty(a => a.ImageWidth, width)
             .SetProperty(a => a.ImageHeight, height)
             .SetProperty(a => a.DetectionCount, result.Detections.Count), ct);
