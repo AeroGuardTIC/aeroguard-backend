@@ -12,7 +12,7 @@ namespace AeroGuard.DataAccess.Services;
 /// Read-only mission views for every current reader (Owner, supervising SPHI, Editor, Viewer); SA and outsiders get nothing.
 /// Analytics (D66) and the redacted activity list (CR-AUDIT-01, approval relayed by Thikal 2026-11-21).
 /// </summary>
-public class MissionInsightService(AeroGuardDbContext db) : IMissionInsightService, INotificationService
+public class MissionInsightService(AeroGuardDbContext db, Microsoft.Extensions.Options.IOptions<AeroGuard.Business.Analysis.AiInferenceOptions> ai) : IMissionInsightService, INotificationService
 {
     /// <summary>Per-attempt AI events are too fine-grained; the job events already say what happened.</summary>
     private static readonly string[] ActivityExcluded = ["AI_ATTEMPT_COMPLETED", "AI_ATTEMPT_FAILED", "AI_ATTEMPT_BLOCKED"];
@@ -24,7 +24,7 @@ public class MissionInsightService(AeroGuardDbContext db) : IMissionInsightServi
         if (fail is not null)
             return fail;
         var flights = await db.Flights.Where(f => f.MissionId == mission!.Id).OrderBy(f => f.FlightNo).Select(f => new { f.Id, f.Code }).ToListAsync(ct);
-        var evidence = await FlightEvidence.LoadAsync(db, flights.Select(f => f.Id).ToList(), ct);
+        var evidence = await FlightEvidence.LoadAsync(db, flights.Select(f => f.Id).ToList(), ct, ai.Value.ReviewConfidenceThreshold);
         var rows = flights.SelectMany(f => evidence[f.Id].Sources.SelectMany(s => s.Detections.Select(d => (Flight: f.Code, Det: d)))).ToList();
         var sources = evidence.Values.SelectMany(e => e.Sources).ToList();
         int disputed = rows.Count(r => r.Det.Dispute == ReviewDisputeState.Open), reviewed = rows.Count(r => r.Det.Effective is not null);

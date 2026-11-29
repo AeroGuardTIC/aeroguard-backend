@@ -14,7 +14,7 @@ namespace AeroGuard.DataAccess.Services;
 /// Same scope as missions: invisible → 404, SUPER_ADMIN/unit-less → 403. Reviews are written only while the
 /// mission is Active (D60). AI output is never edited; human evidence is appended beside it.
 /// </summary>
-public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProgress progress) : IReviewService
+public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProgress progress, Microsoft.Extensions.Options.IOptions<AeroGuard.Business.Analysis.AiInferenceOptions> ai) : IReviewService
 {
     public async Task<ServiceResult<IReadOnlyList<DetectionReviewsDto>>> ListForJobAsync(Guid actorId, Guid jobId, CancellationToken ct = default)
     {
@@ -210,7 +210,7 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
             return ServiceResult<IReadOnlyList<SourceReviewsDto>>.Fail(ServiceError.NotFound);
         var jobAttempts = (await db.AnalysisAttempts.Where(a => a.JobId == jobId).Select(a => a.Id).ToListAsync(ct)).ToHashSet();
         // Only sources whose CURRENT run is in this job: a superseded run is not a review target any more.
-        var targets = (await FlightEvidence.LoadAsync(db, [flightId.Value], ct))[flightId.Value].Sources
+        var targets = (await FlightEvidence.LoadAsync(db, [flightId.Value], ct, ai.Value.ReviewConfidenceThreshold))[flightId.Value].Sources
             .Where(x => x.NoBox && x.AttemptId is { } id && jobAttempts.Contains(id)).ToList();
         return ServiceResult<IReadOnlyList<SourceReviewsDto>>.Ok(await SourceSummariesAsync(actor.Id, targets, ct));
     }
@@ -330,7 +330,7 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
             return null;
         var flightId = rows[0].FlightId;
         // shortcut: loads the whole flight's current evidence per call; fine for V1 flight sizes, add a narrower query if it gets slow.
-        var sources = (await FlightEvidence.LoadAsync(db, [flightId], ct))[flightId].Sources
+        var sources = (await FlightEvidence.LoadAsync(db, [flightId], ct, ai.Value.ReviewConfidenceThreshold))[flightId].Sources
             .Where(x => x.NoBox && x.AttemptId is { } id && attemptIds.Contains(id)).ToList();
         return (rows[0].Mission, flightId, sources);
     }

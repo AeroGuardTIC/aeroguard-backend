@@ -249,7 +249,8 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
         return ServiceResult<IReadOnlyList<DetectionDto>>.Ok(rows.Select(r => new DetectionDto(
             r.d.Id, jobId, r.i.Id, r.a.Id, r.a.AttemptNumber, r.i.MediaAssetId, r.i.VideoFrameId, r.d.LocalIndex, r.d.ClassId,
             r.d.ClassName, r.d.Confidence, r.d.XMin, r.d.YMin, r.d.XMax, r.d.YMax, r.a.ImageWidth!.Value, r.a.ImageHeight!.Value,
-            AnalysisRules.CoordinateFrame, Wire(r.d.Provenance), r.a.EngineName, r.a.ModelName, r.a.ModelVersion, r.d.CreatedAtUtc)).ToList());
+            AnalysisRules.CoordinateFrame, Wire(r.d.Provenance), r.a.EngineName, r.a.ModelName, r.a.ModelVersion, r.d.CreatedAtUtc,
+            _opt.ReviewConfidenceThreshold is { } t && r.d.Confidence < t)).ToList());
     }
 
     /// <summary>

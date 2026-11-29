@@ -17,7 +17,7 @@ namespace AeroGuard.DataAccess.Services;
 /// Inspection report V1 (S10, Thikal 2026-11-21): one mission, all flights, DRAFT or FINAL, synchronous PDF.
 /// Visibility = mission visibility (owner PHI, or SPHI of the unit); SUPER_ADMIN has no operational actor.
 /// </summary>
-public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimeProvider clock) : IReportService
+public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimeProvider clock, Microsoft.Extensions.Options.IOptions<AeroGuard.Business.Analysis.AiInferenceOptions> ai) : IReportService
 {
     public async Task<ServiceResult<ReportReadinessDto>> ReadinessAsync(Guid actorId, string missionCode, CancellationToken ct = default)
     {
@@ -163,14 +163,15 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
     {
         var rows = await db.Flights.Where(f => f.MissionId == mission.Id).OrderBy(f => f.FlightNo)
             .Select(f => new { f.Id, f.Code, f.State }).ToListAsync(ct);
-        var evidence = await FlightEvidence.LoadAsync(db, rows.Select(r => r.Id).ToList(), ct);
+        var threshold = ai.Value.ReviewConfidenceThreshold;
+        var evidence = await FlightEvidence.LoadAsync(db, rows.Select(r => r.Id).ToList(), ct, threshold);
         var flights = rows.Select(r => new ReportFlight(r.Code, r.State.ToString(), evidence[r.Id].MediaCount, evidence[r.Id])).ToList();
-        var counts = Count(flights);
+        var counts = Count(flights, threshold);
         var (blockers, disclosures) = ReportReadiness.Evaluate(counts);
         return (flights, counts, blockers, disclosures);
     }
 
-    internal static ReadinessCounts Count(IReadOnlyList<ReportFlight> flights)
+    internal static ReadinessCounts Count(IReadOnlyList<ReportFlight> flights, double? reviewThreshold = null)
     {
         var sources = flights.SelectMany(f => f.Evidence.Sources).ToList();
         var dets = sources.SelectMany(s => s.Detections).ToList();
@@ -195,7 +196,8 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
             sources.Count(s => s.Provenance == InferenceProvenance.Mock),
             sources.Count(s => s.NoBox && s.Decisions.Count == 0),
             sources.Count(s => s.NoBox && s.Decisions.Count > 0 && s.SourceEffective is null),
-            sources.Count(s => s.NoBox && s.SourceEffective == SourceVerdict.Incorrect));
+            sources.Count(s => s.NoBox && s.SourceEffective == SourceVerdict.Incorrect),
+            sources.Sum(s => s.BelowThreshold), reviewThreshold);
     }
 
     private static ReportReadinessDto Readiness(Mission m, ReadinessCounts c, IReadOnlyList<ReadinessItem> blockers, IReadOnlyList<ReadinessItem> disclosures, bool mayGenerate, bool maySignOff)

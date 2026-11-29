@@ -24,11 +24,12 @@ public record AnalysisJobDto(
     DateTime UpdatedAtUtc, IReadOnlyList<AnalysisItemDto>? Items, IReadOnlyList<string> Provenances);
 
 /// <summary>A potential-risk detection; never a confirmed breeding site. Provenance MOCK is synthetic.</summary>
+/// <summary>BelowReviewThreshold: D34 test/demo threshold set and this raw box is below it (kept, not a finding).</summary>
 public record DetectionDto(
     long Id, Guid JobId, Guid JobItemId, Guid AttemptId, int AttemptNumber, Guid? SourceMediaId, Guid? SourceFrameId,
     int LocalIndex, int ClassId, string ClassName, double Confidence, double XMin, double YMin, double XMax, double YMax,
     int ImageWidth, int ImageHeight, string CoordinateFrame, string Provenance, string? EngineName, string? ModelName,
-    string? ModelVersion, DateTime CreatedAtUtc);
+    string? ModelVersion, DateTime CreatedAtUtc, bool BelowReviewThreshold = false);
 
 public interface IAnalysisService
 {
@@ -85,6 +86,14 @@ public class AiInferenceOptions
     /// <summary>600 = a 20-minute video at the 2-second frame interval (Thikal, 2026-11-19).</summary>
     public int MaxSelection { get; set; } = 600;
     public int MaxDetectionsPerImage { get; set; } = 300;
+
+    /// <summary>
+    /// D34 (Abi, 26 Nov): a review threshold for controlled experimental TESTS and DEMOS only (0.25), never an approved
+    /// operational threshold and never set in committed configuration. Null (default) = every stored box is a finding.
+    /// When set, boxes below it stay stored unchanged (raw) but are not listed for review, counted as findings or required
+    /// for FINAL; an image/frame whose boxes are all below it is a no-box source (C-04 4.1). Disclosed on every report.
+    /// </summary>
+    public double? ReviewConfidenceThreshold { get; set; }
 
     /// <summary>D59 bounded automatic redelivery of the same attempt (numeric budget is CLARIFY).</summary>
     public int MaxDeliveries { get; set; } = 3;

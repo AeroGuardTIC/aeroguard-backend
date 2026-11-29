@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 namespace AeroGuard.DataAccess.Services;
 
 /// <summary>Read-only D65 aggregates over OperationalScope. No thresholds or risk scores are invented.</summary>
-public class DashboardService(AeroGuardDbContext db) : IDashboardService
+public class DashboardService(AeroGuardDbContext db, Microsoft.Extensions.Options.IOptions<AeroGuard.Business.Analysis.AiInferenceOptions> ai) : IDashboardService
 {
     // Shown to clients so missing panels are never mistaken for zero.
     private static readonly string[] NotAvailable =
@@ -75,8 +75,10 @@ public class DashboardService(AeroGuardDbContext db) : IDashboardService
         // Current findings: per image/frame, only the newest run that analysed it (same rule as the video page), so a
         // re-analysis replaces earlier boxes instead of adding to them.
         // shortcut: resolved in memory per request; fine for one unit's data volume, move to SQL if it grows large.
+        var threshold = ai.Value.ReviewConfidenceThreshold; // D34: boxes below a test/demo review threshold are not findings
         var found = await (from d in db.Detections
                            join a in latestAttempts on d.AttemptId equals a.Id
+                           where threshold == null || d.Confidence >= threshold
                            join i in db.AiJobItems on a.JobItemId equals i.Id
                            select new { d.Id, d.Provenance, i.MediaAssetId, i.VideoFrameId, a.JobId }).ToListAsync(ct);
         var sourceJobs = await (from i in db.AiJobItems
