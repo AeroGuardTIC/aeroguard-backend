@@ -10,7 +10,8 @@ public record ReadinessCounts(
     int Sources, int SourcesAnalysed, int SourcesFailed, int SourcesInProgress, int SourcesNotAnalysed, int SourcesWithoutBoxes,
     int VideosExtracting, int VideosExtractionFailed,
     int Detections, int DetectionsResolved, int DetectionsNotReviewed, int DetectionsUnsure, int OpenDisputes,
-    int MockDetections, int RealDetections, int MockSources);
+    int MockDetections, int RealDetections, int MockSources,
+    int NoBoxNotReviewed = 0, int NoBoxUnresolved = 0, int NoBoxMissedRisk = 0);
 
 public record ReadinessItem(string Code, string Text);
 
@@ -34,7 +35,8 @@ public interface IReportService
 /// <summary>
 /// Inspection readiness (S10 §10.3, report V1 choices of 2026-11-21, C-04 decisions 4.2/4.3 of 27 Nov). FINAL is blocked by
 /// anything not yet analysed, an unreviewed or UNSURE detection, an open dispute, an AI or frame-extraction failure, a flight
-/// without evidence, or MOCK output (MOCK is DRAFT only). V1 deviates from D35: there is no image-level review yet (C-04 4.1).
+/// without evidence, MOCK output (MOCK is DRAFT only), or an analysed image/frame without an AI box that has no definite human
+/// decision (C-04 4.1 Option A, Abi 26 Nov).
 /// </summary>
 public static class ReportReadiness
 {
@@ -52,6 +54,9 @@ public static class ReportReadiness
         Block(c.DetectionsNotReviewed > 0, "NOT_REVIEWED", $"{c.DetectionsNotReviewed} AI finding(s) have no human review.");
         Block(c.DetectionsUnsure > 0, "UNSURE", $"{c.DetectionsUnsure} finding(s) are marked UNSURE; the reviewer must record a definite verdict.");
         Block(c.OpenDisputes > 0, "OPEN_DISPUTE", $"{c.OpenDisputes} reviewer dispute(s) are waiting for an SPHI.");
+        // C-04 4.1 Option A: every analysed image/frame without an AI box needs a human decision before an operational FINAL.
+        Block(c.NoBoxNotReviewed > 0, "NO_BOX_NOT_REVIEWED", $"{c.NoBoxNotReviewed} analysed image(s)/frame(s) without an AI box have no human decision yet.");
+        Block(c.NoBoxUnresolved > 0, "NO_BOX_UNRESOLVED", $"{c.NoBoxUnresolved} image(s)/frame(s) without an AI box are marked UNSURE or the reviewers disagree; a definite, agreed decision is needed.");
 
         // C-04 4.2 (Abi, 27 Nov): technical failures and flights without evidence block an operational FINAL.
         Block(c.SourcesFailed > 0, "AI_FAILED", $"{c.SourcesFailed} image(s)/frame(s) failed technical processing; re-run them successfully before a FINAL. A failure is not a 'no detection' result.");
@@ -61,7 +66,7 @@ public static class ReportReadiness
         Block(c.MockSources > 0, "MOCK", "AI results are SYNTHETIC MOCK output, not AI inference: only a DRAFT (demonstration only) can be generated.");
 
         Disclose(c.SourcesWithoutBoxes > 0, "NO_BOXES", $"{c.SourcesWithoutBoxes} analysed image(s)/frame(s) had no AI box. This does not certify the absence of mosquito risk.");
-        disclosures.Add(new("D35_V1", "Image-level human review is not built yet: readiness checks detection-level reviews only (report V1)."));
+        Disclose(c.NoBoxMissedRisk > 0, "MISSED_RISK", $"{c.NoBoxMissedRisk} image(s)/frame(s) without an AI box were marked by a reviewer as showing a potential risk the AI missed; they are listed in the flight sections.");
         return (blockers, disclosures);
     }
 

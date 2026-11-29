@@ -18,6 +18,23 @@ public class DetectionReview
 }
 
 /// <summary>
+/// C-04 4.1: one immutable version in ONE reviewer's chain for ONE no-box analysis attempt (an image or frame whose
+/// current run returned no AI box). A re-run is a new attempt and needs a new decision. BatchId groups the rows written
+/// by one batch action; every frame still has its own row. Append-only by trigger.
+/// </summary>
+public class SourceReview
+{
+    public long Id { get; set; }
+    public Guid AttemptId { get; set; }
+    public Guid ReviewerUserId { get; set; }
+    public int VersionNo { get; set; }
+    public SourceVerdict Verdict { get; set; }
+    public string? Comment { get; set; }
+    public Guid? BatchId { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+}
+
+/// <summary>
 /// Current state of the dispute on one detection (D36). History lives in <see cref="ReviewDisputeEvent"/>;
 /// the PHI verdicts themselves are never rewritten by a resolution.
 /// </summary>

@@ -51,7 +51,7 @@ public class ReportTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
         Assert.False(before.CanGenerateFinal);
         Assert.Contains(before.Blockers, b => b.Code == "NOT_REVIEWED");
         Assert.Contains(before.Blockers, b => b.Code == "MOCK");   // C-04 4.3
-        Assert.Contains(before.Disclosures, d => d.Code == "D35_V1");
+        Assert.DoesNotContain(before.Disclosures, d => d.Code == "D35_V1"); // C-04 4.1 replaced the V1 disclosure
 
         Assert.False(before.CanSignOffFinal); // C-04 4.4: the owner prepares; it never signs off FINAL
         Assert.Equal(HttpStatusCode.Forbidden, (await GenerateAsync(owner, mission.Code, "FINAL")).StatusCode);
@@ -281,6 +281,6 @@ public class ReportReadinessRuleTests
         Assert.Empty(ReportReadiness.Evaluate(Counts()).Blockers);
         var (blockers, disclosures) = ReportReadiness.Evaluate(Counts(failed: 1, framesFailed: 1, emptyFlights: 1, mock: 1, noBoxes: 1));
         Assert.Equal(["AI_FAILED", "FRAMES_FAILED", "EMPTY_FLIGHT", "MOCK"], blockers.Select(b => b.Code));
-        Assert.Equal(["NO_BOXES", "D35_V1"], disclosures.Select(d => d.Code));
+        Assert.Equal(["NO_BOXES"], disclosures.Select(d => d.Code));
     }
 }

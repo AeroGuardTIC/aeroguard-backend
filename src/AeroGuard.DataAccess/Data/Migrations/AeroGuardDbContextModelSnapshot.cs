@@ -1276,6 +1276,61 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
+            modelBuilder.Entity("AeroGuard.Models.Entities.SourceReview", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("BatchId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Comment")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("ReviewerUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Verdict")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<int>("VersionNo")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BatchId");
+
+                    b.HasIndex("ReviewerUserId");
+
+                    b.HasIndex("AttemptId", "ReviewerUserId", "VersionNo")
+                        .IsUnique();
+
+                    b.ToTable("SourceReviews", t =>
+                        {
+                            t.HasTrigger("TR_SourceReviews_AppendOnly");
+
+                            t.HasCheckConstraint("CK_SourceReviews_IncorrectComment", "[Verdict] <> N'Incorrect' OR LEN([Comment]) > 0");
+
+                            t.HasCheckConstraint("CK_SourceReviews_Verdict", "[Verdict] IN (N'Correct', N'Incorrect', N'Unsure')");
+
+                            t.HasCheckConstraint("CK_SourceReviews_VersionNo", "[VersionNo] >= 1");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
             modelBuilder.Entity("AeroGuard.Models.Entities.VideoFrame", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1743,6 +1798,21 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.HasOne("AeroGuard.DataAccess.Identity.ApplicationUser", null)
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AeroGuard.Models.Entities.SourceReview", b =>
+                {
+                    b.HasOne("AeroGuard.Models.Entities.AnalysisAttempt", null)
+                        .WithMany()
+                        .HasForeignKey("AttemptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("AeroGuard.DataAccess.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("ReviewerUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

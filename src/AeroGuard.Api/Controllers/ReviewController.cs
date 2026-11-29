@@ -20,6 +20,18 @@ public class ReviewController(IReviewService reviews) : ControllerBase
     public async Task<IActionResult> Submit(long id, SubmitDetectionReviewRequest request, CancellationToken ct) =>
         From(await reviews.SubmitAsync(User.GetUserId(), id, request, ct));
 
+    [HttpGet("api/v1/ai-jobs/{id:guid}/source-reviews")]
+    public async Task<IActionResult> SourcesForJob(Guid id, CancellationToken ct) =>
+        From(await reviews.ListSourcesForJobAsync(User.GetUserId(), id, ct));
+
+    [HttpPost("api/v1/analysis-attempts/{id:guid}/source-reviews")]
+    public async Task<IActionResult> SubmitSource(Guid id, SubmitSourceReviewRequest request, CancellationToken ct) =>
+        From(await reviews.SubmitSourceAsync(User.GetUserId(), id, request, ct));
+
+    [HttpPost("api/v1/source-reviews/batch")]
+    public async Task<IActionResult> SubmitSourceBatch(BatchSourceReviewRequest request, CancellationToken ct) =>
+        From(await reviews.SubmitSourceBatchAsync(User.GetUserId(), request, ct));
+
     [HttpGet("api/v1/review-disputes")]
     public async Task<IActionResult> Disputes([FromQuery] string? state, CancellationToken ct) =>
         From(await reviews.ListDisputesAsync(User.GetUserId(), state, ct));

@@ -31,13 +31,14 @@ public class InspectionPdfRenderTests
 
     // ---------- fixture builders ----------
     private EvidenceSource Source(string name, int w, int h, AnalysisAttemptState? state, InferenceProvenance? prov,
-        IReadOnlyList<EvidenceDetection>? dets = null, long? ts = null, bool frame = false, string? model = "synthetic-fixture (not a model)")
+        IReadOnlyList<EvidenceDetection>? dets = null, long? ts = null, bool frame = false, string? model = "synthetic-fixture (not a model)",
+        IReadOnlyList<EvidenceSourceReview>? decided = null)
     {
         var key = $"fixture/{++_ids}.png";
         _store[key] = SyntheticMedia.Png((byte)(_ids * 37), w, h);
         return new EvidenceSource(Guid.NewGuid(), frame ? Guid.NewGuid() : null, frame ? MediaKind.Video : MediaKind.Image, name, ts, key,
             state, prov, prov is null ? null : model, prov is null ? null : "test", state == AnalysisAttemptState.Completed ? w : null,
-            state == AnalysisAttemptState.Completed ? h : null, dets ?? []);
+            state == AnalysisAttemptState.Completed ? h : null, dets ?? [], Guid.NewGuid(), decided);
     }
 
     private EvidenceDetection Det(InferenceProvenance prov, double x, double y, double size, string cls = "FIXTURE_CLASS_A", double conf = 0.62,
@@ -136,10 +137,14 @@ public class InspectionPdfRenderTests
                  Det(R, 520, 160, 110, "FIXTURE_CLASS_B", 0.35, reviews: [Rev("AG-FIXTURE-1", 2, DetectionVerdict.FalsePositive, "Shadow, not water (fixture)", 5)]),
                  Det(R, 380, 260, 90, conf: 0.58, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.Correct), Rev("AG-FIXTURE-2", 1, DetectionVerdict.WrongClass, "Different class (fixture)")],
                      dispute: ReviewDisputeState.Resolved, resolved: DetectionVerdict.Correct)]),
-            Source("open-field.png", 832, 464, AnalysisAttemptState.Completed, R),
+            // C-04 4.1: every no-box image needs a definite human decision; a missed risk is printed with reviewer and comment.
+            Source("open-field.png", 832, 464, AnalysisAttemptState.Completed, R, decided: [new("AG-FIXTURE-1", 1, SourceVerdict.Correct, null, At)]),
+            Source("roadside.png", 832, 464, AnalysisAttemptState.Completed, R,
+                decided: [new("AG-FIXTURE-2", 1, SourceVerdict.Incorrect, "Possible water in a discarded container, lower right (fixture)", At)]),
         ]);
         var s = Snapshot("FINAL (REAL-labelled fixture, not model inference)", ReportKind.Final, [f]);
-        Assert.Empty(s.Blockers);   // C-04 4.2: a failed source would now block FINAL, so this fixture has none
+        Assert.Empty(s.Blockers);
+        Assert.Contains(s.Disclosures, d => d.Code == "MISSED_RISK");   // C-04 4.2: a failed source would now block FINAL, so this fixture has none
         Assert.InRange(Render("03-final", s).Pages, 1, 4);
     }
 

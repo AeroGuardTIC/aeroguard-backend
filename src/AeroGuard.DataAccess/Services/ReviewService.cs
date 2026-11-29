@@ -197,6 +197,163 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
         return ServiceResult<DisputeDto>.Ok((await DisputesAsync(actor.Id, [disputeId], ct)).Single());
     }
 
+    // ---- C-04 4.1: decisions on analysed images/frames without an AI box ----
+
+    public async Task<ServiceResult<IReadOnlyList<SourceReviewsDto>>> ListSourcesForJobAsync(Guid actorId, Guid jobId, CancellationToken ct = default)
+    {
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (actor is null)
+            return ServiceResult<IReadOnlyList<SourceReviewsDto>>.Fail(ServiceError.Forbidden);
+        var flightId = await (from j in db.AiJobs join f in OperationalScope.VisibleFlights(db, actor) on j.FlightId equals f.Id
+                              where j.Id == jobId select (Guid?)f.Id).SingleOrDefaultAsync(ct);
+        if (flightId is null)
+            return ServiceResult<IReadOnlyList<SourceReviewsDto>>.Fail(ServiceError.NotFound);
+        var jobAttempts = (await db.AnalysisAttempts.Where(a => a.JobId == jobId).Select(a => a.Id).ToListAsync(ct)).ToHashSet();
+        // Only sources whose CURRENT run is in this job: a superseded run is not a review target any more.
+        var targets = (await FlightEvidence.LoadAsync(db, [flightId.Value], ct))[flightId.Value].Sources
+            .Where(x => x.NoBox && x.AttemptId is { } id && jobAttempts.Contains(id)).ToList();
+        return ServiceResult<IReadOnlyList<SourceReviewsDto>>.Ok(await SourceSummariesAsync(actor.Id, targets, ct));
+    }
+
+    public async Task<ServiceResult<SourceReviewsDto>> SubmitSourceAsync(Guid actorId, Guid attemptId, SubmitSourceReviewRequest request, CancellationToken ct = default)
+    {
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (actor is null)
+            return ServiceResult<SourceReviewsDto>.Fail(ServiceError.Forbidden);
+        var targets = await SourceTargetsAsync(actor, [attemptId], ct);
+        if (targets is null)
+            return ServiceResult<SourceReviewsDto>.Fail(ServiceError.NotFound);
+        var (mission, flightId, sources) = targets.Value;
+        if (!OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, mission.Id, ct)))
+            return ServiceResult<SourceReviewsDto>.Fail(ServiceError.Forbidden); // Viewer (S06 §06.5)
+        var verdict = SourceReviewRules.Parse(request.Verdict);
+        var error = SourceReviewRules.Validate(verdict, request.Comment, request.ExpectedVersion);
+        if (error is not null)
+            return ServiceResult<SourceReviewsDto>.Fail(ServiceError.Validation, error);
+        if (mission.State != MissionState.Active)
+            return ServiceResult<SourceReviewsDto>.Fail(ServiceError.InvalidState, "Reviews can be recorded only while the mission is Active.");
+        if (sources.Count != 1)
+            return ServiceResult<SourceReviewsDto>.Fail(ServiceError.InvalidState, NotATarget);
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT Id FROM dbo.AnalysisAttempts WITH (UPDLOCK, HOLDLOCK) WHERE Id = {attemptId}", ct);
+        var current = await db.SourceReviews.Where(r => r.AttemptId == attemptId && r.ReviewerUserId == actor.Id)
+            .MaxAsync(r => (int?)r.VersionNo, ct) ?? 0;
+        if (current != request.ExpectedVersion)
+            return ServiceResult<SourceReviewsDto>.Stale(current.ToString());
+        db.SourceReviews.Add(new SourceReview
+        {
+            AttemptId = attemptId, ReviewerUserId = actor.Id, VersionNo = current + 1, Verdict = verdict!.Value,
+            Comment = string.IsNullOrWhiteSpace(request.Comment) ? null : request.Comment.Trim(), CreatedAtUtc = now,
+        });
+        Audit(mission, flightId, "SOURCE_REVIEWED", actor.Id, $"{attemptId} v{current + 1} {SourceReviewRules.Wire(verdict.Value)}", now);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
+        {
+            return ServiceResult<SourceReviewsDto>.Stale((current + 1).ToString());
+        }
+        await progress.RecalculateAsync(flightId, actor.Id, ct);
+        var fresh = (await SourceTargetsAsync(actor, [attemptId], ct))!.Value.Sources;
+        return ServiceResult<SourceReviewsDto>.Ok((await SourceSummariesAsync(actor.Id, fresh, ct)).Single());
+    }
+
+    public async Task<ServiceResult<BatchSourceReviewDto>> SubmitSourceBatchAsync(Guid actorId, BatchSourceReviewRequest request, CancellationToken ct = default)
+    {
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (actor is null)
+            return ServiceResult<BatchSourceReviewDto>.Fail(ServiceError.Forbidden);
+        var error = SourceReviewRules.ValidateBatch(request);
+        if (error is not null)
+            return ServiceResult<BatchSourceReviewDto>.Fail(ServiceError.Validation, error);
+        var ids = request.AttemptIds!.ToList();
+        var targets = await SourceTargetsAsync(actor, ids, ct);
+        if (targets is null)
+            return ServiceResult<BatchSourceReviewDto>.Fail(ServiceError.NotFound);
+        var (mission, flightId, sources) = targets.Value;
+        if (!OperationalScope.CanEdit(await OperationalScope.AccessAsync(db, actor, mission.Id, ct)))
+            return ServiceResult<BatchSourceReviewDto>.Fail(ServiceError.Forbidden);
+        if (mission.State != MissionState.Active)
+            return ServiceResult<BatchSourceReviewDto>.Fail(ServiceError.InvalidState, "Reviews can be recorded only while the mission is Active.");
+        if (sources.Count != ids.Count)
+            return ServiceResult<BatchSourceReviewDto>.Fail(ServiceError.InvalidState, $"{ids.Count - sources.Count} of the listed items are not reviewable. {NotATarget} Nothing was recorded.");
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        foreach (var id in ids)
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT Id FROM dbo.AnalysisAttempts WITH (UPDLOCK, HOLDLOCK) WHERE Id = {id}", ct);
+        var already = await db.SourceReviews.Where(r => ids.Contains(r.AttemptId) && r.ReviewerUserId == actor.Id).Select(r => r.AttemptId).Distinct().CountAsync(ct);
+        if (already > 0)
+            return ServiceResult<BatchSourceReviewDto>.Fail(ServiceError.InvalidState,
+                $"You already decided {already} of these images/frames; change those one by one. Nothing was recorded.");
+        var batchId = Guid.NewGuid();
+        foreach (var id in ids)
+            db.SourceReviews.Add(new SourceReview
+            {
+                AttemptId = id, ReviewerUserId = actor.Id, VersionNo = 1, Verdict = SourceVerdict.Correct, BatchId = batchId, CreatedAtUtc = now,
+            });
+        Audit(mission, flightId, "SOURCE_REVIEW_BATCH", actor.Id, $"{batchId} n={ids.Count} CORRECT", now);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
+        {
+            return ServiceResult<BatchSourceReviewDto>.Stale("1");
+        }
+        await progress.RecalculateAsync(flightId, actor.Id, ct);
+        var fresh = (await SourceTargetsAsync(actor, ids, ct))!.Value.Sources;
+        return ServiceResult<BatchSourceReviewDto>.Ok(new BatchSourceReviewDto(batchId, ids.Count, await SourceSummariesAsync(actor.Id, fresh, ct)));
+    }
+
+    private const string NotATarget =
+        "Only the current AI run of an analysed image/frame without an AI box takes this decision (not a superseded, failed or running run, nor one with AI boxes).";
+
+    /// <summary>
+    /// The attempts' mission and flight (all must be visible and in ONE flight, else null = 404), and the subset that is
+    /// the CURRENT completed run of its image/frame with no AI box (the same rule as readiness).
+    /// </summary>
+    private async Task<(Mission Mission, Guid FlightId, List<EvidenceSource> Sources)?> SourceTargetsAsync(OperationalActor actor, List<Guid> attemptIds, CancellationToken ct)
+    {
+        var rows = await (from a in db.AnalysisAttempts
+                          join j in db.AiJobs on a.JobId equals j.Id
+                          join f in OperationalScope.VisibleFlights(db, actor) on j.FlightId equals f.Id
+                          join m in db.Missions on f.MissionId equals m.Id
+                          where attemptIds.Contains(a.Id)
+                          select new { a.Id, Mission = m, FlightId = f.Id }).AsNoTracking().ToListAsync(ct);
+        if (rows.Count != attemptIds.Count || rows.Select(r => r.FlightId).Distinct().Count() != 1)
+            return null;
+        var flightId = rows[0].FlightId;
+        // shortcut: loads the whole flight's current evidence per call; fine for V1 flight sizes, add a narrower query if it gets slow.
+        var sources = (await FlightEvidence.LoadAsync(db, [flightId], ct))[flightId].Sources
+            .Where(x => x.NoBox && x.AttemptId is { } id && attemptIds.Contains(id)).ToList();
+        return (rows[0].Mission, flightId, sources);
+    }
+
+    private async Task<List<SourceReviewsDto>> SourceSummariesAsync(Guid actorId, List<EvidenceSource> sources, CancellationToken ct)
+    {
+        var ids = sources.Select(x => x.AttemptId!.Value).ToList();
+        var reviews = await db.SourceReviews.AsNoTracking().Where(r => ids.Contains(r.AttemptId)).ToListAsync(ct);
+        var uids = await UidsAsync(reviews.Select(r => r.ReviewerUserId), ct);
+        return sources.Select(x =>
+        {
+            var mine = reviews.Where(r => r.AttemptId == x.AttemptId).OrderBy(r => r.CreatedAtUtc).ThenBy(r => r.Id).ToList();
+            bool isCurrent(SourceReview r) => !mine.Any(n => n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo);
+            var versions = mine.Select(r => new ReviewVersionDto(uids.GetValueOrDefault(r.ReviewerUserId, "unknown"), r.VersionNo,
+                SourceReviewRules.Wire(r.Verdict), r.Comment, r.CreatedAtUtc, isCurrent(r), r.ReviewerUserId == actorId)).ToList();
+            var effective = ReviewCoverage.SourceEffective(mine.Where(isCurrent).Select(r => r.Verdict).ToList());
+            return new SourceReviewsDto(x.AttemptId!.Value, x.MediaId, x.FrameId, x.Name, x.TimestampMs,
+                x.Provenance is { } p ? AnalysisService.Wire(p) : null,
+                mine.Where(r => r.ReviewerUserId == actorId).Select(r => r.VersionNo).DefaultIfEmpty(0).Max(),
+                versions, effective is { } v ? SourceReviewRules.Wire(v) : null);
+        }).ToList();
+    }
+
     // ---- helpers ----
 
     private sealed record DetectionTarget(Mission Mission, Guid FlightId);
