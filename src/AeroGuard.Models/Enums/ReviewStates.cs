@@ -12,6 +12,17 @@ public enum DetectionVerdict
     Unsure = 4,
 }
 
+/// <summary>
+/// C-04 4.1 (Abi, Option A): human decision on ONE analysed image/frame with no AI box (S09 R2 image-level names).
+/// Correct = no potential risk visible; Incorrect = a potential risk is visible that the AI missed; Unsure blocks FINAL.
+/// </summary>
+public enum SourceVerdict
+{
+    Correct = 1,
+    Incorrect = 2,
+    Unsure = 3,
+}
+
 public enum ReviewDisputeState
 {
     Open = 1,

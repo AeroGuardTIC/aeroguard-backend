@@ -14,17 +14,26 @@ internal sealed record EvidenceDetection(
     public DetectionVerdict? Effective => ReviewCoverage.Effective(Reviews.Select(r => r.Verdict).ToList(), Dispute, ResolvedVerdict);
 }
 
+/// <summary>C-04 4.1: a reviewer's CURRENT decision on a no-box image/frame.</summary>
+internal sealed record EvidenceSourceReview(string ReviewerUid, int VersionNo, SourceVerdict Verdict, string? Comment, DateTime AtUtc);
+
 /// <summary>One analysable unit: a still image, or one extracted frame of a video. State = the current run's latest attempt.</summary>
 internal sealed record EvidenceSource(
     Guid MediaId, Guid? FrameId, MediaKind Kind, string Name, long? TimestampMs, string StorageKey,
     AnalysisAttemptState? State, InferenceProvenance? Provenance, string? ModelName, string? ModelVersion, int? Width, int? Height,
-    IReadOnlyList<EvidenceDetection> Detections);
+    IReadOnlyList<EvidenceDetection> Detections, Guid? AttemptId = null, IReadOnlyList<EvidenceSourceReview>? SourceReviews = null)
+{
+    /// <summary>C-04 4.1 target: the current run completed without any AI box.</summary>
+    public bool NoBox => State == AnalysisAttemptState.Completed && Detections.Count == 0;
+    public IReadOnlyList<EvidenceSourceReview> Decisions => SourceReviews ?? [];
+    public SourceVerdict? SourceEffective => ReviewCoverage.SourceEffective(Decisions.Select(r => r.Verdict).ToList());
+}
 
 internal sealed record FlightEvidenceSet(Guid FlightId, int MediaCount, int VideosNotReady, int VideosExtractionFailed, IReadOnlyList<EvidenceSource> Sources)
 {
     /// <summary>Every video has its frames and every image/frame has a successful current run (Failed never counts).</summary>
     public bool AllAnalysed => MediaCount > 0 && VideosNotReady == 0 && Sources.All(s => s.State == AnalysisAttemptState.Completed);
-    public bool AllReviewed => AllAnalysed && Sources.All(s => s.Detections.All(d => d.Effective is not null));
+    public bool AllReviewed => AllAnalysed && Sources.All(s => s.Detections.All(d => d.Effective is not null) && (!s.NoBox || s.SourceEffective is not null));
 }
 
 /// <summary>
@@ -62,6 +71,12 @@ internal static class FlightEvidence
                              join u in db.Users on r.ReviewerUserId equals u.Id
                              where !db.DetectionReviews.Any(n => n.DetectionId == r.DetectionId && n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo)
                              select new { r.DetectionId, u.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc }).ToListAsync(ct);
+        var sourceReviews = await (from r in db.SourceReviews
+                                   join a in latest on r.AttemptId equals a.Id
+                                   join u in db.Users on r.ReviewerUserId equals u.Id
+                                   where !db.SourceReviews.Any(n => n.AttemptId == r.AttemptId && n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo)
+                                   select new { r.AttemptId, u.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc }).ToListAsync(ct);
+        var sourceReviewsBy = sourceReviews.ToLookup(r => r.AttemptId);
         var disputes = await db.ReviewDisputes.Where(d => flightIds.Contains(d.FlightId))
             .Select(d => new { d.DetectionId, d.State, d.EffectiveVerdict }).ToDictionaryAsync(d => d.DetectionId, ct);
 
@@ -79,7 +94,9 @@ internal static class FlightEvidence
                     dispute?.State, dispute?.EffectiveVerdict);
             }).ToList();
             return new EvidenceSource(mediaId, frameId, kind, name, ts, key, att?.State, att?.Provenance, att?.ModelName, att?.ModelVersion,
-                att?.ImageWidth, att?.ImageHeight, boxes);
+                att?.ImageWidth, att?.ImageHeight, boxes, att?.Id,
+                att is null ? [] : sourceReviewsBy[att.Id].OrderBy(r => r.CreatedAtUtc)
+                    .Select(r => new EvidenceSourceReview(r.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc)).ToList());
         }
 
         var framesBy = frames.ToLookup(f => f.MediaAssetId);

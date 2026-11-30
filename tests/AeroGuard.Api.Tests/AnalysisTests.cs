@@ -78,12 +78,27 @@ public abstract class AnalysisTestBase(AeroGuardApiFactory factory) : MediaTestB
         return (await scope.ServiceProvider.GetRequiredService<AnalysisProcessor>().ProcessNextAsync(onlyJobId: jobId)).Outcome;
     }
 
+    /// <summary>
+    /// Processes the job until nothing of it is claimable. N-9 (Abi 26 Nov, test-only): the claim uses READPAST, so while another
+    /// test class's processor holds a lock on a row it is scanning, a claimable attempt of THIS job can be skipped and
+    /// NothingToDo comes back early. Retry briefly while the job still has a claimable or in-flight attempt.
+    /// </summary>
     protected async Task<List<AnalysisOutcome>> DrainAsync(Guid jobId)
     {
         var outcomes = new List<AnalysisOutcome>();
-        AnalysisOutcome o;
-        while ((o = await ProcessOnceAsync(jobId)) != AnalysisOutcome.NothingToDo)
-            outcomes.Add(o);
+        for (var idle = 0; idle < 40;)
+        {
+            var o = await ProcessOnceAsync(jobId);
+            if (o != AnalysisOutcome.NothingToDo) { outcomes.Add(o); idle = 0; continue; }
+            var now = DateTime.UtcNow;
+            var pending = WithDb(db => db.AnalysisAttempts.Any(a => a.JobId == jobId
+                && ((a.State == AnalysisAttemptState.Queued && (a.LeaseExpiresUtc == null || a.LeaseExpiresUtc <= now))
+                    || (a.State == AnalysisAttemptState.Processing && a.LeaseExpiresUtc < now))));
+            if (!pending)
+                break; // a deliberately delayed redelivery (lease in the future) still ends the drain, as before
+            idle++;
+            await Task.Delay(50);
+        }
         return outcomes;
     }
 

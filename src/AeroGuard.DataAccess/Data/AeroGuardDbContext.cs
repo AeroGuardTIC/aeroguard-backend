@@ -30,6 +30,7 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
     public DbSet<AnalysisAttempt> AnalysisAttempts => Set<AnalysisAttempt>();
     public DbSet<Detection> Detections => Set<Detection>();
     public DbSet<DetectionReview> DetectionReviews => Set<DetectionReview>();
+    public DbSet<SourceReview> SourceReviews => Set<SourceReview>();
     public DbSet<ReviewDispute> ReviewDisputes => Set<ReviewDispute>();
     public DbSet<ReviewDisputeEvent> ReviewDisputeEvents => Set<ReviewDisputeEvent>();
     public DbSet<InspectionReport> InspectionReports => Set<InspectionReport>();
@@ -294,6 +295,24 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             // One version number per (detection, reviewer): concurrent saves of the same version collide here.
             e.HasIndex(x => new { x.DetectionId, x.ReviewerUserId, x.VersionNo }).IsUnique();
             e.HasOne<Detection>().WithMany().HasForeignKey(x => x.DetectionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ReviewerUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // C-04 4.1: decisions on no-box images/frames, per-reviewer version chains, append-only (same rules as D36).
+        builder.Entity<SourceReview>(e =>
+        {
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_SourceReviews_AppendOnly");
+                t.HasCheckConstraint("CK_SourceReviews_VersionNo", "[VersionNo] >= 1");
+                t.HasCheckConstraint("CK_SourceReviews_Verdict", "[Verdict] IN (N'Correct', N'Incorrect', N'Unsure')");
+                t.HasCheckConstraint("CK_SourceReviews_IncorrectComment", "[Verdict] <> N'Incorrect' OR LEN([Comment]) > 0");
+            });
+            e.Property(x => x.Verdict).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Comment).HasMaxLength(500);
+            e.HasIndex(x => new { x.AttemptId, x.ReviewerUserId, x.VersionNo }).IsUnique();
+            e.HasIndex(x => x.BatchId);
+            e.HasOne<AnalysisAttempt>().WithMany().HasForeignKey(x => x.AttemptId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ReviewerUserId).OnDelete(DeleteBehavior.Restrict);
         });
 
