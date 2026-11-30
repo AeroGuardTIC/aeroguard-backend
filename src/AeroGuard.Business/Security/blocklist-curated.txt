@@ -1,0 +1,79 @@
+# AeroGuard curated password blocklist (D56-A1, 25 Nov 2026). Lines starting with # are comments.
+# Matching is case-insensitive, on the whole password and on its base word (decoration stripped, common swaps undone).
+# Context words (NIST: reject service-specific words) and composition-passing patterns not in the NCSC list.
+aeroguard
+aero guard
+mosquito
+mosquitoes
+dengue
+breeding
+drone
+drones
+inspector
+inspection
+public health
+publichealth
+srilanka
+sri lanka
+lanka
+ceylon
+colombo
+jaffna
+kandy
+galle
+moh
+phi
+sphi
+superadmin
+super admin
+changeme
+temporary
+temppass
+# common decorated patterns (8+ characters, upper/lower/digit/special) seen in policy-compliant guessing lists
+password1!
+password@1
+password@123
+password#123
+password123!
+p@ssw0rd
+p@ssw0rd1
+p@ssw0rd!
+p@ssword1
+passw0rd!
+welcome@123
+welcome1!
+welcome@1
+qwerty@123
+qwerty123!
+qwerty@1234
+admin@123
+admin@1234
+admin123!
+abc@1234
+abcd@1234
+abc@12345
+test@123
+test@1234
+pass@123
+pass@1234
+user@123
+user@1234
+india@123
+lanka@123
+sri@1234
+aeroguard@123
+aeroguard1!
+changeme1!
+letmein1!
+iloveyou1!
+1qaz@wsx
+1qaz!qaz
+zaq1@wsx
+!qaz2wsx
+qwer1234!
+asdf1234!
+zxcv1234!
+summer2026!
+winter2026!
+spring2026!
+autumn2026!

@@ -108,14 +108,14 @@ public class AccountAdminTests(AeroGuardApiFactory factory) : MediaTestBase(fact
         await Factory.EnsureSeededAsync();
         var user = await Factory.CreateUserAsync(RoleKeys.Phi);
         var s = await LoginAsync(user);
-        var wrong = await SendAsync(s, HttpMethod.Post, "/api/v1/auth/password", new { currentPassword = "not-the-password-x", newPassword = "a fresh long passphrase 42" });
+        var wrong = await SendAsync(s, HttpMethod.Post, "/api/v1/auth/password", new { currentPassword = "not-the-password-x", newPassword = "A fresh long passphrase 42!" });
         Assert.Equal(HttpStatusCode.BadRequest, wrong.StatusCode);
         var weak = await SendAsync(s, HttpMethod.Post, "/api/v1/auth/password", new { currentPassword = user.Password, newPassword = "short" });
         Assert.Equal(HttpStatusCode.BadRequest, weak.StatusCode);
-        var changed = await SendAsync(s, HttpMethod.Post, "/api/v1/auth/password", new { currentPassword = user.Password, newPassword = "a fresh long passphrase 42" });
+        var changed = await SendAsync(s, HttpMethod.Post, "/api/v1/auth/password", new { currentPassword = user.Password, newPassword = "A fresh long passphrase 42!" });
         Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
         Assert.Null((await Session.LoginAsync(Client, user.PublicUid, user.Password)).Session);
-        Assert.NotNull((await Session.LoginAsync(Client, user.PublicUid, "a fresh long passphrase 42")).Session);
+        Assert.NotNull((await Session.LoginAsync(Client, user.PublicUid, "A fresh long passphrase 42!")).Session);
     }
 
     private sealed record CreatedAccountBody(string PublicUid, string RoleKey, string TemporaryPassword);

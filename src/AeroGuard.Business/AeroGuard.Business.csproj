@@ -4,6 +4,12 @@
     <ProjectReference Include="..\AeroGuard.Models\AeroGuard.Models.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- D56-A1 offline password blocklists (no runtime network use). NCSC list: SecLists commit 1a7bb9127eca, SHA-256 c2e56968…40576e0, MIT. -->
+    <EmbeddedResource Include="Security\blocklist-ncsc-100k.txt" LogicalName="AeroGuard.Blocklist.Ncsc100k" />
+    <EmbeddedResource Include="Security\blocklist-curated.txt" LogicalName="AeroGuard.Blocklist.Curated" />
+  </ItemGroup>
+
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

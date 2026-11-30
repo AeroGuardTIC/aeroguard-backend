@@ -57,7 +57,7 @@ public class AccountAndIdentityTests(AeroGuardApiFactory factory) : IClassFixtur
 
         Assert.Equal(email, pendingBody.User.Email); // prefills the popup's Gmail field
 
-        const string sphiPassword = "sphi-long-passphrase-for-tests-01";
+        const string sphiPassword = "Sphi-long-passphrase-for-tests-01";
         var sphiGmail = $"sphi.{Guid.NewGuid():N}@gmail.com";
         Task<HttpResponseMessage> Change(string current, string next, string? gmail) => client.SendAsync(
             pendingSession!.Request(HttpMethod.Post, "/api/v1/auth/change-password", new { currentPassword = current, newPassword = next, email = gmail }));
@@ -96,7 +96,7 @@ public class AccountAndIdentityTests(AeroGuardApiFactory factory) : IClassFixtur
         var (_, phiPending) = await Session.LoginAsync(client, phi.PublicUid, phi.TemporaryPassword);
         Assert.NotNull(phiPending);
         var taken = await client.SendAsync(phiPending!.Request(HttpMethod.Post, "/api/v1/auth/change-password",
-            new { currentPassword = phi.TemporaryPassword, newPassword = "phi-long-passphrase-for-tests-01", email = sphiGmail.ToUpperInvariant() }));
+            new { currentPassword = phi.TemporaryPassword, newPassword = "Phi-long-passphrase-for-tests-01", email = sphiGmail.ToUpperInvariant() }));
         Assert.Equal(HttpStatusCode.Conflict, taken.StatusCode); // another account's Gmail, any case; nothing changed
         Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(phiPending.Request(HttpMethod.Get, "/api/v1/missions"))).StatusCode);
         var logout = await client.SendAsync(phiPending!.Request(HttpMethod.Post, "/api/v1/auth/logout", bearer: false, cookies: true, csrf: true));

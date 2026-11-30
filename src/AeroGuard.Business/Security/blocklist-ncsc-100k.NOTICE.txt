@@ -1,0 +1,45 @@
+Third-party notice for blocklist-ncsc-100k.txt (D56-A1 offline password blocklist)
+
+Content: the UK National Cyber Security Centre (NCSC) list of the 100,000 most common
+passwords ("PwnedPasswordsTop100k", published April 2019), derived from Troy Hunt's
+Have I Been Pwned "Pwned Passwords" data. Used unmodified, only to refuse common passwords.
+
+1. NCSC (source of the list)
+   Contains public sector information published by the National Cyber Security Centre,
+   licensed under the Open Government Licence v3.0:
+   https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+   (NCSC website terms: content is Crown copyright and may be reused under OGL v3.0
+   "unless stated otherwise".)
+
+2. Have I Been Pwned (origin of the data)
+   HIBP Terms of Use, clause 1.3: Pwned Passwords "may be used for any lawful purpose,
+   including within commercial products"; clause 2.1.4: "Attribution isn't required for
+   Pwned Passwords". https://haveibeenpwned.com/TermsOfUse
+
+3. SecLists (copy used: Passwords/Common-Credentials/100k-most-used-passwords-NCSC.txt,
+   commit 1a7bb9127eca9e6ff2fc0301c597fe6e16a0cb56, SHA-256
+   c2e5696882c603b76bb67a47ee970897e5a76fc4c3f5547abe3d0ca340c576e0)
+
+   MIT License
+
+   Copyright (c) 2018 Daniel Miessler
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+blocklist-curated.txt is AeroGuard's own list (no third-party content).
