@@ -21,7 +21,8 @@ internal sealed record EvidenceSourceReview(string ReviewerUid, int VersionNo, S
 internal sealed record EvidenceSource(
     Guid MediaId, Guid? FrameId, MediaKind Kind, string Name, long? TimestampMs, string StorageKey,
     AnalysisAttemptState? State, InferenceProvenance? Provenance, string? ModelName, string? ModelVersion, int? Width, int? Height,
-    IReadOnlyList<EvidenceDetection> Detections, Guid? AttemptId = null, IReadOnlyList<EvidenceSourceReview>? SourceReviews = null)
+    IReadOnlyList<EvidenceDetection> Detections, Guid? AttemptId = null, IReadOnlyList<EvidenceSourceReview>? SourceReviews = null,
+    int BelowThreshold = 0) // D34: raw boxes of the current run below the test/demo review threshold (kept, not findings)
 {
     /// <summary>C-04 4.1 target: the current run completed without any AI box.</summary>
     public bool NoBox => State == AnalysisAttemptState.Completed && Detections.Count == 0;
@@ -42,7 +43,8 @@ internal sealed record FlightEvidenceSet(Guid FlightId, int MediaCount, int Vide
 /// </summary>
 internal static class FlightEvidence
 {
-    public static async Task<Dictionary<Guid, FlightEvidenceSet>> LoadAsync(AeroGuardDbContext db, IReadOnlyCollection<Guid> flightIds, CancellationToken ct)
+    public static async Task<Dictionary<Guid, FlightEvidenceSet>> LoadAsync(AeroGuardDbContext db, IReadOnlyCollection<Guid> flightIds, CancellationToken ct,
+        double? reviewThreshold = null)
     {
         var media = await db.MediaAssets.AsNoTracking().Where(a => flightIds.Contains(a.FlightId))
             .Select(a => new { a.Id, a.FlightId, a.Kind, a.OriginalFileName, a.StorageKey, a.ProcessingState }).ToListAsync(ct);
@@ -81,7 +83,8 @@ internal static class FlightEvidence
             .Select(d => new { d.DetectionId, d.State, d.EffectiveVerdict }).ToDictionaryAsync(d => d.DetectionId, ct);
 
         var reviewsBy = reviews.ToLookup(r => r.DetectionId);
-        var detectionsBy = detections.ToLookup(d => d.AttemptId);
+        var detectionsBy = detections.Where(d => reviewThreshold is not { } t || d.Confidence >= t).ToLookup(d => d.AttemptId);
+        var belowBy = reviewThreshold is { } th ? detections.Where(d => d.Confidence < th).GroupBy(d => d.AttemptId).ToDictionary(g => g.Key, g => g.Count()) : [];
 
         EvidenceSource Source(Guid mediaId, Guid? frameId, MediaKind kind, string name, long? ts, string key)
         {
@@ -96,7 +99,8 @@ internal static class FlightEvidence
             return new EvidenceSource(mediaId, frameId, kind, name, ts, key, att?.State, att?.Provenance, att?.ModelName, att?.ModelVersion,
                 att?.ImageWidth, att?.ImageHeight, boxes, att?.Id,
                 att is null ? [] : sourceReviewsBy[att.Id].OrderBy(r => r.CreatedAtUtc)
-                    .Select(r => new EvidenceSourceReview(r.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc)).ToList());
+                    .Select(r => new EvidenceSourceReview(r.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc)).ToList(),
+                att is null ? 0 : belowBy.GetValueOrDefault(att.Id));
         }
 
         var framesBy = frames.ToLookup(f => f.MediaAssetId);

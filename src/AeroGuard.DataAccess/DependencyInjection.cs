@@ -80,6 +80,9 @@ public static class DependencyInjection
 
         // BE-4 AI analysis. The mode was validated at startup (MOCK only in Development; FastApi = REAL).
         services.Configure<AiInferenceOptions>(config.GetSection(AiInferenceOptions.Section));
+        services.AddOptions<AiInferenceOptions>()
+            .Validate(o => o.ReviewConfidenceThreshold is null or (> 0 and < 1), "AiInference:ReviewConfidenceThreshold must be empty or between 0 and 1.")
+            .ValidateOnStart();
         services.TryAddSingleton<IAiInferenceAdapter>(sp =>
         {
             var ai = sp.GetRequiredService<IOptions<AiInferenceOptions>>().Value;

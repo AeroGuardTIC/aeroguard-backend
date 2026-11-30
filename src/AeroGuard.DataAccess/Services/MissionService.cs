@@ -20,7 +20,7 @@ namespace AeroGuard.DataAccess.Services;
 /// Invisible targets → NotFound (404); visible but not allowed → Forbidden (403).
 /// </summary>
 public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, FlightProgress progress,
-    Microsoft.Extensions.Options.IOptions<LocationOptions> locationOptions) : IMissionService
+    Microsoft.Extensions.Options.IOptions<LocationOptions> locationOptions, Microsoft.Extensions.Options.IOptions<AeroGuard.Business.Analysis.AiInferenceOptions> ai) : IMissionService
 {
     private static readonly DateOnly MinMissionDate = new(2020, 1, 1);
     private static readonly int[] AllowedPageSizes = [20, 50, 100];
@@ -367,7 +367,7 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         if (LifecycleRules.Flight(flight.State, target, isOwner, actor.IsSphi, hasReason, parentState) != TransitionDecision.Allowed)
             return await RollbackAsync<FlightDto>(tx, ServiceError.InvalidState, "The parent mission must be Active.", ct);
         // Completion checklist: the evidence itself, not only the stored (derived) state, must be fully reviewed now.
-        if (target == FlightState.Completed && !(await FlightEvidence.LoadAsync(db, [flight.Id], ct))[flight.Id].AllReviewed)
+        if (target == FlightState.Completed && !(await FlightEvidence.LoadAsync(db, [flight.Id], ct, ai.Value.ReviewConfidenceThreshold))[flight.Id].AllReviewed)
             return await RollbackAsync<FlightDto>(tx, ServiceError.InvalidState,
                 "Not every AI finding of this flight has a definite human review (or a dispute is open). Reload the flight.", ct);
 

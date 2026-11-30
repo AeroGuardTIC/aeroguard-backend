@@ -11,7 +11,8 @@ public record ReadinessCounts(
     int VideosExtracting, int VideosExtractionFailed,
     int Detections, int DetectionsResolved, int DetectionsNotReviewed, int DetectionsUnsure, int OpenDisputes,
     int MockDetections, int RealDetections, int MockSources,
-    int NoBoxNotReviewed = 0, int NoBoxUnresolved = 0, int NoBoxMissedRisk = 0);
+    int NoBoxNotReviewed = 0, int NoBoxUnresolved = 0, int NoBoxMissedRisk = 0,
+    int BelowReviewThreshold = 0, double? ReviewThreshold = null);
 
 public record ReadinessItem(string Code, string Text);
 
@@ -66,6 +67,9 @@ public static class ReportReadiness
         Block(c.MockSources > 0, "MOCK", "AI results are SYNTHETIC MOCK output, not AI inference: only a DRAFT (demonstration only) can be generated.");
 
         Disclose(c.SourcesWithoutBoxes > 0, "NO_BOXES", $"{c.SourcesWithoutBoxes} analysed image(s)/frame(s) had no AI box. This does not certify the absence of mosquito risk.");
+        // D34: a test/demo review threshold is always disclosed, with how many raw boxes it hides (they stay stored unchanged).
+        Disclose(c.ReviewThreshold is not null, "REVIEW_THRESHOLD", $"Test/demo review threshold {c.ReviewThreshold:0.00} is active (D34; not an approved operational threshold): " +
+            $"{c.BelowReviewThreshold} raw AI box(es) below it are kept unchanged but are not findings and need no review.");
         Disclose(c.NoBoxMissedRisk > 0, "MISSED_RISK", $"{c.NoBoxMissedRisk} image(s)/frame(s) without an AI box were marked by a reviewer as showing a potential risk the AI missed; they are listed in the flight sections.");
         return (blockers, disclosures);
     }
