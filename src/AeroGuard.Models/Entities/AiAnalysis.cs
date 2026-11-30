@@ -54,6 +54,9 @@ public class AnalysisAttempt
     public string? EngineName { get; set; }
     public string? ModelName { get; set; }
     public string? ModelVersion { get; set; }
+    /// <summary>SHA-256 (lower-case hex) of the checkpoint and of the class map the engine REPORTED for this run; null when it reports none (MOCK).</summary>
+    public string? CheckpointSha256 { get; set; }
+    public string? ClassMapSha256 { get; set; }
 
     /// <summary>Pixel size read by the server from the stored bytes (not reported by the adapter).</summary>
     public int? ImageWidth { get; set; }
