@@ -192,7 +192,10 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
             dets.Count(open),
             dets.Count(d => d.Provenance == InferenceProvenance.Mock),
             dets.Count(d => d.Provenance == InferenceProvenance.Real),
-            sources.Count(s => s.Provenance == InferenceProvenance.Mock));
+            sources.Count(s => s.Provenance == InferenceProvenance.Mock),
+            sources.Count(s => s.NoBox && s.Decisions.Count == 0),
+            sources.Count(s => s.NoBox && s.Decisions.Count > 0 && s.SourceEffective is null),
+            sources.Count(s => s.NoBox && s.SourceEffective == SourceVerdict.Incorrect));
     }
 
     private static ReportReadinessDto Readiness(Mission m, ReadinessCounts c, IReadOnlyList<ReadinessItem> blockers, IReadOnlyList<ReadinessItem> disclosures, bool mayGenerate, bool maySignOff)

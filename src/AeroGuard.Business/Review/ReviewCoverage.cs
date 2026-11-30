@@ -23,6 +23,17 @@ public static class ReviewCoverage
     }
 
     /// <summary>
+    /// C-04 4.1: the effective decision on a no-box image/frame, or null while unresolved (no decision, UNSURE, or
+    /// reviewers disagree). There is no SPHI resolution path for source disagreements yet (question 2 to Abi), so a
+    /// disagreement clears only when the reviewers' current decisions agree.
+    /// </summary>
+    public static SourceVerdict? SourceEffective(IReadOnlyCollection<SourceVerdict> currentVerdicts)
+    {
+        var distinct = currentVerdicts.Distinct().ToList();
+        return distinct is [var only] && only != SourceVerdict.Unsure ? only : null;
+    }
+
+    /// <summary>
     /// Planned → Uploaded (an accepted file) → Analyzed (every image and video frame has a successful current AI run)
     /// → Reviewed (every current detection has an effective verdict). Failed AI never advances; Completed is never touched.
     /// </summary>

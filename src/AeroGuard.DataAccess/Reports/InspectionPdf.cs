@@ -186,12 +186,14 @@ internal static class InspectionPdf
                         ("Flights", cnt.Flights), ("Flights without uploaded evidence", cnt.FlightsWithoutEvidence), ("Images/frames", cnt.Sources),
                         ("Analysed", cnt.SourcesAnalysed), ("Failed technical processing", cnt.SourcesFailed), ("Analysis in progress", cnt.SourcesInProgress),
                         ("Not analysed", cnt.SourcesNotAnalysed), ("Analysed without AI box", cnt.SourcesWithoutBoxes), ("Images/frames with MOCK results", cnt.MockSources),
+                        ("No AI box: no human decision yet", cnt.NoBoxNotReviewed), ("No AI box: UNSURE or reviewers disagree", cnt.NoBoxUnresolved), // C-04 4.1
                     ];
                     (string, int)[] right =
                     [
                         ("Videos still being split into frames", cnt.VideosExtracting), ("Videos that could not be split", cnt.VideosExtractionFailed),
                         ("AI findings", cnt.Detections), ("Human-reviewed (definite verdict)", cnt.DetectionsResolved), ("Not reviewed", cnt.DetectionsNotReviewed),
                         ("UNSURE", cnt.DetectionsUnsure), ("Open disputes", cnt.OpenDisputes), ("MOCK findings", cnt.MockDetections), ("REAL findings", cnt.RealDetections),
+                        ("No AI box: decided by a human", cnt.SourcesWithoutBoxes - cnt.NoBoxNotReviewed - cnt.NoBoxUnresolved), ("No AI box: potential risk missed by AI", cnt.NoBoxMissedRisk),
                     ];
                     for (var i = 0; i < left.Length; i++)
                     {
@@ -235,6 +237,16 @@ internal static class InspectionPdf
                     if (ev.VideosExtractionFailed > 0)
                         col.Item().Text($"{ev.VideosExtractionFailed} video(s) could not be split into frames and were not analysed.").FontSize(8.5f).FontColor(Muted);
 
+                    // C-04 4.1: a potential risk a reviewer found on a no-box image/frame is evidence, printed in full (never only counted).
+                    var missed = ev.Sources.Where(x => x.NoBox && x.Decisions.Any(r => r.Verdict == SourceVerdict.Incorrect)).ToList();
+                    if (missed.Count > 0)
+                    {
+                        col.Item().PaddingTop(4).Text($"Potential risk reported by a reviewer on an image/frame without an AI box ({missed.Count})").Bold().FontSize(9).FontColor(Dark);
+                        foreach (var x in missed)
+                            foreach (var r in x.Decisions.Where(r => r.Verdict == SourceVerdict.Incorrect))
+                                col.Item().Text($"- {Label(x)} · reviewer {r.ReviewerUid} (v{r.VersionNo}): {r.Comment}"
+                                                + (x.SourceEffective is null ? " · reviewers disagree (unresolved)" : "")).FontSize(8.5f);
+                    }
                     SourceList(col, appendix, f.Code, "Analysed, no AI box", ev.Sources.Where(NoBox).ToList(),
                         "An analysed image/frame without an AI box does not certify the absence of mosquito risk.");
                     SourceList(col, appendix, f.Code, "Failed technical processing", ev.Sources.Where(Failed).ToList(),
@@ -292,7 +304,7 @@ internal static class InspectionPdf
     {
         "NO_EVIDENCE" or "FRAMES_PENDING" => (1, "Evidence"),
         "NOT_ANALYSED" or "ANALYSIS_RUNNING" => (2, "Analysis"),
-        "NOT_REVIEWED" or "UNSURE" or "OPEN_DISPUTE" => (3, "Review"),
+        "NOT_REVIEWED" or "UNSURE" or "OPEN_DISPUTE" or "NO_BOX_NOT_REVIEWED" or "NO_BOX_UNRESOLVED" => (3, "Review"),
         _ => (4, "Other"),
     };
 
