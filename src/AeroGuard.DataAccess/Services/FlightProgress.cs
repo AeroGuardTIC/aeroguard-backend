@@ -11,7 +11,7 @@ namespace AeroGuard.DataAccess.Services;
 /// Keeps the D13 flight state in step with its evidence (OPS-G19: system-derived). Called after the change that
 /// triggered it has committed, in its own short transaction, so it never holds the caller's locks.
 /// </summary>
-public class FlightProgress(AeroGuardDbContext db, TimeProvider clock, ILogger<FlightProgress> log)
+public class FlightProgress(AeroGuardDbContext db, TimeProvider clock, ILogger<FlightProgress> log, Microsoft.Extensions.Options.IOptions<AeroGuard.Business.Analysis.AiInferenceOptions> ai)
 {
     public async Task RecalculateAsync(Guid flightId, Guid actorId, CancellationToken ct = default)
     {
@@ -29,7 +29,7 @@ IF @r < 0 THROW 50001, 'flight-progress lock not granted', 1;", ct);
                                 select new { f.State, f.MissionId, f.Code, MissionCode = m.Code, m.OrganizationUnitId, Owner = m.CreatedByUserId }).AsNoTracking().SingleOrDefaultAsync(ct);
             if (flight is null || flight.State == FlightState.Completed)
                 return;
-            var ev = (await FlightEvidence.LoadAsync(db, [flightId], ct))[flightId];
+            var ev = (await FlightEvidence.LoadAsync(db, [flightId], ct, ai.Value.ReviewConfidenceThreshold))[flightId];
             var target = ReviewCoverage.DeriveFlightState(flight.State, ev.MediaCount > 0, ev.AllAnalysed, ev.AllReviewed);
             if (target == flight.State)
                 return;
