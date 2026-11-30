@@ -71,7 +71,11 @@ public sealed class FastApiInferenceAdapter(HttpClient http, FastApiInferenceOpt
 
             var detections = body.Detections.Select(d => new InferenceDetection(
                 d.Index, d.ClassId, d.ClassName ?? "", d.Confidence, d.XMin, d.YMin, d.XMax, d.YMax)).ToList();
-            return new InferenceResult(detections, body.Model?.Name, body.Model?.Version);
+            var checkpoint = Sha(body.Model?.CheckpointSha256, "checkpointSha256");
+            var classMap = Sha(body.Model?.ClassMapSha256, "classMapSha256");
+            if (!string.IsNullOrWhiteSpace(options.ExpectedCheckpointSha256) && checkpoint != options.ExpectedCheckpointSha256.Trim().ToLowerInvariant())
+                throw new PermanentInferenceException("AI service reported another model checkpoint than the approved one (MODEL_CHECKPOINT_MISMATCH).");
+            return new InferenceResult(detections, body.Model?.Name, body.Model?.Version, checkpoint, classMap);
         }
     }
 
@@ -91,7 +95,16 @@ public sealed class FastApiInferenceAdapter(HttpClient http, FastApiInferenceOpt
 
     private sealed record WireResponse(string? RequestId, WireModel? Model, WireImage? Image, List<WireDetection>? Detections);
     private sealed record WireImage(int Width, int Height);
-    private sealed record WireModel(string? Name, string? Version);
+    private sealed record WireModel(string? Name, string? Version, string? CheckpointSha256, string? ClassMapSha256);
+
+    /// <summary>Null when not reported; otherwise exactly 64 hex characters (stored lower-case), else the response is refused.</summary>
+    private static string? Sha(string? value, string field)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var v = value.Trim().ToLowerInvariant();
+        return v.Length == 64 && v.All(char.IsAsciiHexDigitLower) ? v : throw new PermanentInferenceException($"AI service reported a malformed model.{field}.");
+    }
     private sealed record WireDetection(int Index, int ClassId, string? ClassName, double Confidence, double XMin, double YMin, double XMax, double YMax);
     private sealed record WireError(string? Code);
 }

@@ -345,7 +345,7 @@ public partial class AnalysisService(AeroGuardDbContext db, IOptions<AiInference
     private static AnalysisAttemptDto ToDto(AnalysisAttempt a) => new(
         a.Id, a.AttemptNumber, a.State.ToString(), a.DeliveryCount, a.Provenance is { } p ? Wire(p) : null, a.EngineName,
         a.ModelName, a.ModelVersion, a.ImageWidth, a.ImageHeight, a.DetectionCount, a.FailureCode, a.FailureDetail,
-        a.CreatedAtUtc, a.StartedAtUtc, a.FinishedAtUtc);
+        a.CreatedAtUtc, a.StartedAtUtc, a.FinishedAtUtc, a.CheckpointSha256, a.ClassMapSha256);
 
     private sealed record Source(Guid? MediaId, Guid? FrameId, byte[] Sha256);
     private sealed record Target(Flight Flight, Mission Mission);

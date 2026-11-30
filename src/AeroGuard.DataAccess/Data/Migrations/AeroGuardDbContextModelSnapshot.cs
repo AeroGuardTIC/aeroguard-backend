@@ -276,6 +276,16 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.Property<int>("AttemptNumber")
                         .HasColumnType("int");
 
+                    b.Property<string>("CheckpointSha256")
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<string>("ClassMapSha256")
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("datetime2");
 
@@ -352,6 +362,10 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.ToTable("AnalysisAttempts", t =>
                         {
                             t.HasTrigger("TR_AnalysisAttempts_Guard");
+
+                            t.HasCheckConstraint("CK_AnalysisAttempts_CheckpointSha256", "[CheckpointSha256] IS NULL OR (LEN([CheckpointSha256]) = 64 AND [CheckpointSha256] NOT LIKE '%[^0-9a-f]%')");
+
+                            t.HasCheckConstraint("CK_AnalysisAttempts_ClassMapSha256", "[ClassMapSha256] IS NULL OR (LEN([ClassMapSha256]) = 64 AND [ClassMapSha256] NOT LIKE '%[^0-9a-f]%')");
                         });
 
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);

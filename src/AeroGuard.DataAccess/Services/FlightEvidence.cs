@@ -22,7 +22,8 @@ internal sealed record EvidenceSource(
     Guid MediaId, Guid? FrameId, MediaKind Kind, string Name, long? TimestampMs, string StorageKey,
     AnalysisAttemptState? State, InferenceProvenance? Provenance, string? ModelName, string? ModelVersion, int? Width, int? Height,
     IReadOnlyList<EvidenceDetection> Detections, Guid? AttemptId = null, IReadOnlyList<EvidenceSourceReview>? SourceReviews = null,
-    int BelowThreshold = 0) // D34: raw boxes of the current run below the test/demo review threshold (kept, not findings)
+    int BelowThreshold = 0, // D34: raw boxes of the current run below the test/demo review threshold (kept, not findings)
+    string? CheckpointSha256 = null)
 {
     /// <summary>C-04 4.1 target: the current run completed without any AI box.</summary>
     public bool NoBox => State == AnalysisAttemptState.Completed && Detections.Count == 0;
@@ -62,7 +63,7 @@ internal static class FlightEvidence
         var latest = from a in db.AnalysisAttempts join j in jobs on a.JobId equals j.Id
                      where !db.AnalysisAttempts.Any(n => n.JobItemId == a.JobItemId && n.AttemptNumber > a.AttemptNumber)
                      select a;
-        var attempts = (await latest.Select(a => new { a.Id, a.JobItemId, a.State, a.Provenance, a.ModelName, a.ModelVersion, a.ImageWidth, a.ImageHeight })
+        var attempts = (await latest.Select(a => new { a.Id, a.JobItemId, a.State, a.Provenance, a.ModelName, a.ModelVersion, a.ImageWidth, a.ImageHeight, a.CheckpointSha256 })
             .ToListAsync(ct)).ToDictionary(a => a.JobItemId);
 
         var detections = await (from d in db.Detections join a in latest on d.AttemptId equals a.Id
@@ -100,7 +101,7 @@ internal static class FlightEvidence
                 att?.ImageWidth, att?.ImageHeight, boxes, att?.Id,
                 att is null ? [] : sourceReviewsBy[att.Id].OrderBy(r => r.CreatedAtUtc)
                     .Select(r => new EvidenceSourceReview(r.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc)).ToList(),
-                att is null ? 0 : belowBy.GetValueOrDefault(att.Id));
+                att is null ? 0 : belowBy.GetValueOrDefault(att.Id), att?.CheckpointSha256);
         }
 
         var framesBy = frames.ToLookup(f => f.MediaAssetId);
