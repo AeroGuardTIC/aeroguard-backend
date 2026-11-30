@@ -11,6 +11,14 @@ public class Mission
     public required string Code { get; set; }
     public required string Name { get; set; }
     public required string LocationName { get; set; }
+    // Migration #9 / D1: the chosen or pinned place (never drone GPS). All null = "Location unavailable".
+    public string? LocationPlaceName { get; set; }
+    public string? LocationAddress { get; set; }
+    public decimal? LocationLat { get; set; }
+    public decimal? LocationLon { get; set; }
+    public string? LocationSource { get; set; }
+    public string? LocationOsmRef { get; set; }
+    public string? LocationDataVersion { get; set; }
     public DateOnly MissionDate { get; set; }
     public string? Notes { get; set; }
     public MissionState State { get; set; }

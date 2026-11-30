@@ -19,7 +19,8 @@ namespace AeroGuard.DataAccess.Services;
 /// PHI = own missions in current unit, SPH = missions of own unit, SUPER_ADMIN = none.
 /// Invisible targets → NotFound (404); visible but not allowed → Forbidden (403).
 /// </summary>
-public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, FlightProgress progress) : IMissionService
+public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, FlightProgress progress,
+    Microsoft.Extensions.Options.IOptions<LocationOptions> locationOptions) : IMissionService
 {
     private static readonly DateOnly MinMissionDate = new(2020, 1, 1);
     private static readonly int[] AllowedPageSizes = [20, 50, 100];
@@ -34,13 +35,16 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         if (actor.RoleKey != RoleKeys.Phi && !actor.IsSphi)   // C-01 (Abi, 26 Nov): PHI and SPHI create top-level missions; SA never
             return ServiceResult<Created<MissionDto>>.Fail(ServiceError.Forbidden);
 
-        var error = ValidateMissionFields(c.Name, c.LocationName, c.MissionDate, c.Notes, isNew: true) ?? ValidateKey(c.IdempotencyKey);
+        var error = ValidateMissionFields(c.Name, c.LocationName, c.MissionDate, c.Notes, isNew: true) ?? ValidateKey(c.IdempotencyKey) ?? LocationRules.Validate(c.Location, "location");
         if (error is not null)
             return ServiceResult<Created<MissionDto>>.Fail(ServiceError.Validation, error);
 
         const string operation = "mission.create";
         var name = NormalizeName(c.Name!);
-        var hash = RequestHash(name, c.LocationName!.Trim(), c.MissionDate!.Value.ToString("yyyy-MM-dd"), c.Notes?.Trim() ?? "");
+        // Requests without a structured location keep the pre-#9 hash, so stored receipts still replay.
+        var hash = c.Location is null
+            ? RequestHash(name, c.LocationName!.Trim(), c.MissionDate!.Value.ToString("yyyy-MM-dd"), c.Notes?.Trim() ?? "")
+            : RequestHash(name, c.LocationName!.Trim(), c.MissionDate!.Value.ToString("yyyy-MM-dd"), c.Notes?.Trim() ?? "", LocationKey(c.Location));
         var replay = await ReplayAsync(actor, operation, c.IdempotencyKey, hash, id => GetMissionDtoAsync(actor, id, ct), ct);
         if (replay is not null)
             return replay;
@@ -65,6 +69,8 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
             CreatedByUserId = actor.Id,          // server-derived creator (D26)
             CreatedAtUtc = now, UpdatedAtUtc = now, StateChangedAtUtc = now,
         };
+        if (c.Location is not null)
+            ApplyLocation(mission, c.Location);
         db.Missions.Add(mission);
         db.MissionFlightCounters.Add(new MissionFlightCounter { MissionId = mission.Id, LastFlightNo = 0 });
         Audit(mission, null, "MISSION_CREATED", actor.Id, mission.Code, now);
@@ -134,7 +140,7 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         if (fail is not null)
             return fail;
 
-        var error = ValidateMissionFields(c.Name, c.LocationName, c.MissionDate, c.Notes, isNew: false);
+        var error = ValidateMissionFields(c.Name, c.LocationName, c.MissionDate, c.Notes, isNew: false) ?? LocationRules.Validate(c.Location, "location");
         if (error is not null)
             return ServiceResult<MissionDto>.Fail(ServiceError.Validation, error);
         if (!TryParseVersion(c.ExpectedVersion, out var expected))
@@ -154,8 +160,9 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         mission.LocationName = c.LocationName!.Trim();
         mission.MissionDate = c.MissionDate!.Value;
         mission.Notes = string.IsNullOrWhiteSpace(c.Notes) ? null : c.Notes.Trim();
+        var locationChanged = c.Location is not null && ApplyLocation(mission, c.Location);
         mission.UpdatedAtUtc = now;
-        Audit(mission, null, "MISSION_UPDATED", actor!.Id, null, now);
+        Audit(mission, null, "MISSION_UPDATED", actor!.Id, locationChanged ? "LOCATION_CHANGED" : null, now);
 
         return await SaveVersionedAsync(mission, () => GetMissionDtoAsync(actor, mission.Id, ct), ct);
     }
@@ -211,14 +218,18 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         if (fail is not null)
             return ServiceResult<Created<FlightDto>>.Fail(fail.Error, fail.Detail);
 
-        var error = ValidateFlightName(c.Name) ?? ValidateNotes(c.Notes) ?? ValidateKey(c.IdempotencyKey);
+        var (outsideKm, overrideReason, siteError) = SiteRadiusCheck(mission!, c.Site, c.SiteOverrideReason);
+        var error = ValidateFlightName(c.Name) ?? ValidateNotes(c.Notes) ?? ValidateKey(c.IdempotencyKey)
+            ?? LocationRules.Validate(c.Site, "site") ?? siteError;
         if (error is not null)
             return ServiceResult<Created<FlightDto>>.Fail(ServiceError.Validation, error);
 
         var operation = $"flight.create:{mission!.Code}";
         var flightName = FlightName(c.Name);
         // Unnamed flights keep the pre-name hash, so receipts stored before the upgrade still replay.
-        var hash = flightName is null ? RequestHash(mission.Code, c.Notes?.Trim() ?? "") : RequestHash(mission.Code, c.Notes?.Trim() ?? "", flightName);
+        var hash = overrideReason is not null ? RequestHash(mission.Code, c.Notes?.Trim() ?? "", flightName ?? "", LocationKey(c.Site!), overrideReason)
+            : c.Site is not null ? RequestHash(mission.Code, c.Notes?.Trim() ?? "", flightName ?? "", LocationKey(c.Site))
+            : flightName is null ? RequestHash(mission.Code, c.Notes?.Trim() ?? "") : RequestHash(mission.Code, c.Notes?.Trim() ?? "", flightName);
         var replay = await ReplayAsync(actor!, operation, c.IdempotencyKey, hash, id => GetFlightDtoAsync(actor!, id, ct), ct);
         if (replay is not null)
             return replay;
@@ -252,8 +263,12 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
             CreatedByUserId = actor!.Id,
             CreatedAtUtc = now, UpdatedAtUtc = now, StateChangedAtUtc = now,
         };
+        if (c.Site is not null)
+            ApplySite(flight, c.Site);
         db.Flights.Add(flight);
         Audit(mission, flight.Id, "FLIGHT_CREATED", actor.Id, flight.Code, now);
+        if (overrideReason is not null)
+            Audit(mission, flight.Id, SiteOverrideAction, actor.Id, overrideReason, now); // the recorded reason (append-only log)
         AddReceipt(actor, operation, c.IdempotencyKey, hash, flight.Id, now);
 
         try
@@ -302,7 +317,8 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         var (actor, flight, mission, fail) = await LoadFlightForWriteAsync(actorId, flightCode, ct);
         if (fail is not null)
             return fail;
-        var error = ValidateFlightName(c.Name) ?? ValidateNotes(c.Notes);
+        var (outsideKm, overrideReason, siteError) = SiteRadiusCheck(mission!, c.Site, c.SiteOverrideReason);
+        var error = ValidateFlightName(c.Name) ?? ValidateNotes(c.Notes) ?? LocationRules.Validate(c.Site, "site") ?? siteError;
         if (error is not null)
             return ServiceResult<FlightDto>.Fail(ServiceError.Validation, error);
         if (!TryParseVersion(c.ExpectedVersion, out var expected))
@@ -316,8 +332,11 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
         db.Entry(flight).Property(f => f.RowVersion).OriginalValue = expected;
         flight.Name = FlightName(c.Name); // PATCH replaces the details: omitting the name clears it, like notes
         flight.Notes = string.IsNullOrWhiteSpace(c.Notes) ? null : c.Notes.Trim();
+        var siteChanged = c.Site is not null && ApplySite(flight, c.Site); // a missing site leaves it unchanged
         flight.UpdatedAtUtc = now;
-        Audit(mission, flight.Id, "FLIGHT_UPDATED", actor!.Id, null, now);
+        Audit(mission, flight.Id, "FLIGHT_UPDATED", actor!.Id, siteChanged ? "SITE_CHANGED" : null, now);
+        if (siteChanged && overrideReason is not null)
+            Audit(mission, flight.Id, SiteOverrideAction, actor.Id, overrideReason, now); // the recorded reason (append-only log)
         return await SaveVersionedAsync(flight, () => GetFlightDtoAsync(actor, flight.Id, ct), ct);
     }
 
@@ -422,13 +441,15 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
                               m.Id, m.Code, m.Name, m.LocationName, m.MissionDate, m.Notes, m.State, UnitCode = o.Code,
                               Creator = u.PublicUid, m.CreatedByUserId, m.CreatedAtUtc, m.UpdatedAtUtc, m.StateChangedAtUtc,
                               FlightCount = db.Flights.Count(f => f.MissionId == m.Id), m.RowVersion,
+                              m.LocationPlaceName, m.LocationAddress, m.LocationLat, m.LocationLon, m.LocationSource, m.LocationOsmRef, m.LocationDataVersion,
                               Grant = db.MissionShares.Where(s => s.MissionId == m.Id && s.UserId == actor.Id && s.RevokedAtUtc == null)
                                   .Select(s => (ShareGrant?)s.Grant).FirstOrDefault(),
                           }).AsNoTracking().ToListAsync(ct);
         return rows.Select(r => new MissionDto(r.Code, r.Name, r.LocationName, r.MissionDate, r.Notes, r.State.ToString(), r.UnitCode,
             r.Creator, r.CreatedByUserId == actor.Id, r.CreatedAtUtc, r.UpdatedAtUtc, r.StateChangedAtUtc, r.FlightCount,
             Version(r.RowVersion),
-            actor.IsSphi ? "SUPERVISOR" : r.CreatedByUserId == actor.Id ? "OWNER" : r.Grant == ShareGrant.Editor ? "EDITOR" : "VIEWER")).ToList();
+            actor.IsSphi ? "SUPERVISOR" : r.CreatedByUserId == actor.Id ? "OWNER" : r.Grant == ShareGrant.Editor ? "EDITOR" : "VIEWER",
+            Dto(r.LocationPlaceName, r.LocationAddress, r.LocationLat, r.LocationLon, r.LocationSource, r.LocationOsmRef, r.LocationDataVersion))).ToList();
     }
 
     private async Task<FlightDto?> GetFlightDtoAsync(Actor actor, Guid id, CancellationToken ct) =>
@@ -443,10 +464,80 @@ public partial class MissionService(AeroGuardDbContext db, TimeProvider clock, F
                           {
                               f.Code, MissionCode = m.Code, f.FlightNo, f.Name, f.State, f.Notes, f.CapturedAtUtc, Creator = u.PublicUid,
                               f.CreatedAtUtc, f.UpdatedAtUtc, f.StateChangedAtUtc, f.RowVersion,
+                              f.SiteName, f.SiteAddress, f.SiteLat, f.SiteLon, f.SiteSource, f.SiteOsmRef,
+                              f.Id, m.LocationLat, m.LocationLon,
                           }).AsNoTracking().ToListAsync(ct);
+        var outside = rows.Select(r => (r.Id, Km: OutsideKm(r.LocationLat, r.LocationLon, r.SiteLat, r.SiteLon))).Where(x => x.Km is not null)
+            .ToDictionary(x => x.Id, x => x.Km);
+        var ids = outside.Keys.ToList();
+        // Every save beyond the radius records a new reason, so the newest one belongs to the current site.
+        var reasons = ids.Count == 0 ? [] : (await db.OperationalAuditEvents.AsNoTracking()
+                .Where(e => e.Action == SiteOverrideAction && e.FlightId != null && ids.Contains(e.FlightId.Value))
+                .Select(e => new { FlightId = e.FlightId!.Value, e.Id, e.Detail }).ToListAsync(ct))
+            .GroupBy(e => e.FlightId).ToDictionary(g => g.Key, g => g.MaxBy(e => e.Id)!.Detail);
         return rows.Select(r => new FlightDto(r.Code, r.MissionCode, r.FlightNo, r.Name, r.State.ToString(), r.Notes, r.CapturedAtUtc,
-            r.Creator, r.CreatedAtUtc, r.UpdatedAtUtc, r.StateChangedAtUtc, Version(r.RowVersion))).ToList();
+            r.Creator, r.CreatedAtUtc, r.UpdatedAtUtc, r.StateChangedAtUtc, Version(r.RowVersion),
+            Dto(r.SiteName, r.SiteAddress, r.SiteLat, r.SiteLon, r.SiteSource, r.SiteOsmRef, null),
+            outside.GetValueOrDefault(r.Id), outside.ContainsKey(r.Id) ? reasons.GetValueOrDefault(r.Id) : null)).ToList();
     }
+
+    // ---------------- Location (migration #9 / D1; never drone GPS) ----------------
+
+    private static string LocationKey(LocationInput l) =>
+        string.Join(';', l.Lat, l.Lon, l.Source, l.OsmRef, l.PlaceName?.Trim(), l.Address?.Trim(), l.DataVersion?.Trim());
+
+    private static (string?, string?, decimal?, decimal?, string?, string?, string?) Stored(LocationInput l) =>
+        LocationRules.HasPoint(l)
+            ? (Trimmed(l.PlaceName), Trimmed(l.Address), Math.Round(l.Lat!.Value, 6), Math.Round(l.Lon!.Value, 6), l.Source, l.OsmRef, Trimmed(l.DataVersion))
+            : (null, null, null, null, null, null, null); // no coordinates clears the location
+
+    /// <summary>Stores the input on the mission; true when anything changed (for the audit detail).</summary>
+    private static bool ApplyLocation(Mission m, LocationInput l)
+    {
+        var next = Stored(l);
+        var before = (m.LocationPlaceName, m.LocationAddress, m.LocationLat, m.LocationLon, m.LocationSource, m.LocationOsmRef, m.LocationDataVersion);
+        (m.LocationPlaceName, m.LocationAddress, m.LocationLat, m.LocationLon, m.LocationSource, m.LocationOsmRef, m.LocationDataVersion) = next;
+        return before != next;
+    }
+
+    private static bool ApplySite(Flight f, LocationInput l)
+    {
+        var (name, address, lat, lon, source, osmRef, _) = Stored(l);
+        var before = (f.SiteName, f.SiteAddress, f.SiteLat, f.SiteLon, f.SiteSource, f.SiteOsmRef);
+        (f.SiteName, f.SiteAddress, f.SiteLat, f.SiteLon, f.SiteSource, f.SiteOsmRef) = (name, address, lat, lon, source, osmRef);
+        return before != (name, address, lat, lon, source, osmRef);
+    }
+
+    /// <summary>Audit action that records why a flight site beyond the warning radius was kept; Detail = the reason only.</summary>
+    internal const string SiteOverrideAction = "FLIGHT_SITE_OUTSIDE_RADIUS";
+
+    private double Radius => locationOptions.Value.FlightSiteWarningRadiusKm;
+
+    private double? OutsideKm(decimal? mLat, decimal? mLon, decimal? lat, decimal? lon) =>
+        mLat is { } a && mLon is { } b && lat is { } c && lon is { } d && LocationRules.DistanceKm(a, b, c, d) is var km && km > Radius ? Math.Round(km, 1) : null;
+
+    /// <summary>
+    /// Configurable warning (Abi): with both points known, a flight site beyond the radius of the mission location is saved only
+    /// with a recorded reason (3-500 characters). Returns the distance when outside, the reason to record, or the error to show.
+    /// </summary>
+    private (double? OutsideKm, string? Reason, string? Error) SiteRadiusCheck(Mission m, LocationInput? site, string? reason)
+    {
+        var km = site is null ? null : OutsideKm(m.LocationLat, m.LocationLon, site.Lat, site.Lon);
+        if (km is null)
+            return (null, null, null); // inside the radius (or no point to compare): any reason given is not needed and not recorded
+        var r = reason?.Trim();
+        if (string.IsNullOrEmpty(r))
+            return (km, null, $"site: the flight site is {km:0.0} km from the mission location, beyond the {Radius:0.#} km warning radius. " +
+                              "If this is correct, save it again with a reason (siteOverrideReason) (SITE_OUTSIDE_MISSION_AREA).");
+        if (r.Length is < LocationRules.MinOverrideReason or > LocationRules.MaxOverrideReason)
+            return (km, null, $"siteOverrideReason must be {LocationRules.MinOverrideReason} to {LocationRules.MaxOverrideReason} characters.");
+        return (km, r, null);
+    }
+
+    private static LocationDto? Dto(string? name, string? address, decimal? lat, decimal? lon, string? source, string? osmRef, string? dataVersion) =>
+        lat is { } la && lon is { } lo ? new LocationDto(name, address, la, lo, source ?? "", osmRef, dataVersion) : null;
+
+    private static string? Trimmed(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
     // ---------------- Persistence helpers ----------------
 

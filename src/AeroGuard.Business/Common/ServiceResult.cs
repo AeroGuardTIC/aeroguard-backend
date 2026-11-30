@@ -16,6 +16,7 @@ public enum ServiceError
     PayloadTooLarge,       // 413 MEDIA_TOO_LARGE
     UnsupportedMedia,      // 415 MEDIA_UNSUPPORTED (bytes are not an accepted format)
     InvalidMedia,          // 422 MEDIA_INVALID (truncated or corrupted)
+    Unavailable,           // 503 SERVICE_UNAVAILABLE (a dependency such as the geocoder is down or switched off)
 }
 
 public record ServiceResult(ServiceError Error = ServiceError.None, string? Detail = null)

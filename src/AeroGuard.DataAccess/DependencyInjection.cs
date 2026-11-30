@@ -67,6 +67,9 @@ public static class DependencyInjection
 
         // BE-3 media: private file storage, replaceable frame-extraction engine, intake service and processor.
         services.Configure<MediaOptions>(config.GetSection(MediaOptions.Section));
+        services.AddOptions<AeroGuard.Business.Missions.LocationOptions>().Bind(config.GetSection(AeroGuard.Business.Missions.LocationOptions.Section))
+            .Validate(o => o.FlightSiteWarningRadiusKm is > 0 and <= 500, "Location:FlightSiteWarningRadiusKm must be more than 0 and at most 500 km.")
+            .ValidateOnStart();
         var storageOptions = config.GetSection(MediaStorageOptions.Section).Get<MediaStorageOptions>() ?? new MediaStorageOptions();
         services.AddSingleton<IMediaStorage>(new FileSystemMediaStorage(storageOptions.RootPath));
         var extraction = config.GetSection(FrameExtractionOptions.Section).Get<FrameExtractionOptions>() ?? new FrameExtractionOptions();
@@ -88,6 +91,16 @@ public static class DependencyInjection
                 return new FastApiInferenceAdapter(
                     new HttpClient { BaseAddress = new Uri(ai.FastApi.BaseUrl), Timeout = Timeout.InfiniteTimeSpan }, ai.FastApi);
             return new UnavailableInferenceAdapter();
+        });
+        // Location search (prototype, Abi 25 Nov): self-hosted Photon only; an empty URL answers 503 instead of searching.
+        services.Configure<AeroGuard.Business.Places.GeocodingOptions>(config.GetSection(AeroGuard.Business.Places.GeocodingOptions.Section));
+        services.TryAddSingleton<AeroGuard.Business.Places.IPlaceSearch>(sp =>
+        {
+            var geocoding = sp.GetRequiredService<IOptions<AeroGuard.Business.Places.GeocodingOptions>>().Value;
+            return new PhotonPlaceSearch(new HttpClient
+            {
+                BaseAddress = string.IsNullOrWhiteSpace(geocoding.PhotonBaseUrl) ? null : new Uri(geocoding.PhotonBaseUrl.TrimEnd('/') + "/"),
+            }, geocoding);
         });
         services.AddScoped<IAnalysisService, AnalysisService>();
         services.AddScoped<AnalysisProcessor>();

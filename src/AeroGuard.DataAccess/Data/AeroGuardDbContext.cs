@@ -111,6 +111,20 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             e.HasIndex(x => x.Code).IsUnique();
             e.Property(x => x.Name).HasMaxLength(200).IsRequired();
             e.Property(x => x.LocationName).HasMaxLength(200).IsRequired();
+            // Migration #9 / D1: structured location; both coordinates or neither, inside Sri Lanka, known source.
+            e.Property(x => x.LocationPlaceName).HasMaxLength(200);
+            e.Property(x => x.LocationAddress).HasMaxLength(300);
+            e.Property(x => x.LocationLat).HasPrecision(9, 6);
+            e.Property(x => x.LocationLon).HasPrecision(9, 6);
+            e.Property(x => x.LocationSource).HasMaxLength(16);
+            e.Property(x => x.LocationOsmRef).HasMaxLength(20);
+            e.Property(x => x.LocationDataVersion).HasMaxLength(40);
+            e.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_Missions_Location_Point",
+                    "([LocationLat] IS NULL AND [LocationLon] IS NULL AND [LocationSource] IS NULL) OR ([LocationLat] BETWEEN 5.5 AND 10.2 AND [LocationLon] BETWEEN 79.3 AND 82.2 AND [LocationSource] IN ('GEOCODER','MAP_PIN'))");
+                t.HasCheckConstraint("CK_Missions_Location_OsmRef", "[LocationOsmRef] IS NULL OR [LocationSource] = 'GEOCODER'");
+            });
             e.Property(x => x.Notes).HasMaxLength(2000);
             e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);
             e.Property(x => x.OrganizationUnitId).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
@@ -135,6 +149,19 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             e.HasIndex(x => x.Code).IsUnique();
             e.HasIndex(x => new { x.MissionId, x.FlightNo }).IsUnique();
             e.Property(x => x.Name).HasMaxLength(100);
+            // Migration #9 / D1: the flight site, same rules as the mission location.
+            e.Property(x => x.SiteName).HasMaxLength(200);
+            e.Property(x => x.SiteAddress).HasMaxLength(300);
+            e.Property(x => x.SiteLat).HasPrecision(9, 6);
+            e.Property(x => x.SiteLon).HasPrecision(9, 6);
+            e.Property(x => x.SiteSource).HasMaxLength(16);
+            e.Property(x => x.SiteOsmRef).HasMaxLength(20);
+            e.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_Flights_Site_Point",
+                    "([SiteLat] IS NULL AND [SiteLon] IS NULL AND [SiteSource] IS NULL) OR ([SiteLat] BETWEEN 5.5 AND 10.2 AND [SiteLon] BETWEEN 79.3 AND 82.2 AND [SiteSource] IN ('GEOCODER','MAP_PIN'))");
+                t.HasCheckConstraint("CK_Flights_Site_OsmRef", "[SiteOsmRef] IS NULL OR [SiteSource] = 'GEOCODER'");
+            });
             e.Property(x => x.MissionId).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
             e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);
             e.Property(x => x.Notes).HasMaxLength(2000);

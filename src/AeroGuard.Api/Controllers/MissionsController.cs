@@ -7,9 +7,9 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace AeroGuard.Api.Controllers;
 
-public record MissionRequest(string? Name, string? LocationName, DateOnly? MissionDate, string? Notes, string? ExpectedVersion);
+public record MissionRequest(string? Name, string? LocationName, DateOnly? MissionDate, string? Notes, string? ExpectedVersion, LocationInput? Location = null);
 public record TransitionRequest(string? TargetState, string? Reason, string? ExpectedVersion);
-public record FlightRequest(string? Name, string? Notes, string? ExpectedVersion);
+public record FlightRequest(string? Name, string? Notes, string? ExpectedVersion, LocationInput? Site = null, string? SiteOverrideReason = null);
 
 /// <summary>Operational endpoints: SPH and PHI only. SUPER_ADMIN is account-only and receives 403.</summary>
 [ApiController]
@@ -21,7 +21,7 @@ public class MissionsController(IMissionService missions) : ControllerBase
     public async Task<IActionResult> Create(MissionRequest request, [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey, CancellationToken ct)
     {
         var result = await missions.CreateAsync(User.GetUserId(),
-            new CreateMissionCommand(request.Name, request.LocationName, request.MissionDate, request.Notes, idempotencyKey), ct);
+            new CreateMissionCommand(request.Name, request.LocationName, request.MissionDate, request.Notes, idempotencyKey, request.Location), ct);
         if (!result.Succeeded)
             return ApiProblems.From(result);
         var (mission, replayed) = (result.Value!.Value, result.Value.Replayed);
@@ -47,7 +47,7 @@ public class MissionsController(IMissionService missions) : ControllerBase
     public async Task<IActionResult> Update(string code, MissionRequest request, CancellationToken ct)
     {
         var result = await missions.UpdateAsync(User.GetUserId(), code,
-            new UpdateMissionCommand(request.Name, request.LocationName, request.MissionDate, request.Notes, request.ExpectedVersion), ct);
+            new UpdateMissionCommand(request.Name, request.LocationName, request.MissionDate, request.Notes, request.ExpectedVersion, request.Location), ct);
         return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
     }
 
@@ -62,7 +62,7 @@ public class MissionsController(IMissionService missions) : ControllerBase
     [HttpPost("{code}/flights")]
     public async Task<IActionResult> CreateFlight(string code, FlightRequest request, [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey, CancellationToken ct)
     {
-        var result = await missions.CreateFlightAsync(User.GetUserId(), code, new CreateFlightCommand(request.Name, request.Notes, idempotencyKey), ct);
+        var result = await missions.CreateFlightAsync(User.GetUserId(), code, new CreateFlightCommand(request.Name, request.Notes, idempotencyKey, request.Site, request.SiteOverrideReason), ct);
         if (!result.Succeeded)
             return ApiProblems.From(result);
         var (flight, replayed) = (result.Value!.Value, result.Value.Replayed);
@@ -92,7 +92,7 @@ public class FlightsController(IMissionService missions) : ControllerBase
     [HttpPatch("{code}")]
     public async Task<IActionResult> Update(string code, FlightRequest request, CancellationToken ct)
     {
-        var result = await missions.UpdateFlightAsync(User.GetUserId(), code, new UpdateFlightCommand(request.Name, request.Notes, request.ExpectedVersion), ct);
+        var result = await missions.UpdateFlightAsync(User.GetUserId(), code, new UpdateFlightCommand(request.Name, request.Notes, request.ExpectedVersion, request.Site, request.SiteOverrideReason), ct);
         return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
     }
 
