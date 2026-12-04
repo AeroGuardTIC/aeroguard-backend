@@ -1,5 +1,5 @@
 ﻿{
-  "_note": "E2E environment template (isolated: backend 5281 on AeroGuard_E2E, MOCK AI, no Photon/FastAPI). The 4501 UI is started by Playwright (npm run e2e:real), so frontend is disabled here. Running it against the b04e591 baseline needs E2E migrations 9-11 first (GO-4/GO-5, NOT authorized). Dedicated E2E JWT key: PROPOSED only (Stage 0 checklist section H); do not add jwtSigningKeyFile.",
+  "_note": "E2E environment template (isolated: backend 5281 on AeroGuard_E2E, MOCK AI, no Photon/FastAPI). The 4501 UI is started by Playwright (npm run e2e:real), so frontend is disabled here. The launcher BLOCKS Start/Serve for E2E (Check/Status/Stop only) until GO-4/GO-5 (E2E migrations 9-11) and E2E JWT isolation are approved. Dedicated E2E JWT key: PROPOSED only (Stage 0 checklist section H); do not add jwtSigningKeyFile.",
   "environment": "E2E",
   "ports": { "backend": 5281 },
   "sqlServer": "(localdb)\\MSSQLLocalDB",

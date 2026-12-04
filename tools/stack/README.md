@@ -16,7 +16,7 @@ copy config\real.example.json D:\private\real.json      # private, untracked; re
 | Environment | Ports (PC 1) | Allowed actions | Notes |
 |---|---|---|---|
 | REAL | 2322 / 8010 / 5181 / 4201 | all | Catalog must match `^AeroGuard_Real` and may not be a protected catalog. |
-| E2E | 5281 (backend); Playwright owns 4501 | all | Uses `AeroGuard_E2E` and AI mode Mock. The E2E catalog must already be at 11 migrations (GO-4/5). |
+| E2E | 5281 (backend); Playwright owns 4501 | Check, Status, Stop | **Start and Serve are blocked (fail closed)** until GO-4/5 (E2E migrations 9–11) and a dedicated E2E JWT key are approved. Only a reviewed change to this script lifts the block. |
 | RECOVERY | none started | Check, Status | Verifies a PC 2 restore. It never starts or stops a service. |
 
 ## What it refuses (fails safe)
@@ -39,7 +39,12 @@ copy config\real.example.json D:\private\real.json      # private, untracked; re
 
 - It never builds, restores or migrates.
 - It never creates, resets or seeds a catalog.
-- It never kills a process it cannot prove it started. Proof means the same owner SID, the same executable path and the same command line. Stop is graceful first; `/F` needs `-Force`.
+- **What Stop ends.** Stop ends only listeners that match the config: the same owner SID, executable path and command line. For a venv python, the listener's parent must be the configured venv python.
+  - **Limit:** this proves that a process matches the config. It does **not** prove that this launcher started it.
+  - **Consequence:** a config that points at the folders of another running stack, such as the protected 4201/5181 runtime, would match that stack.
+  - **Rule:** never point a config at a protected runtime's folders.
+- **How Stop ends it.** Stop is graceful first; `/F` needs `-Force`.
+- **No-build backend:** `run = no-build` always binds 5181 through the `http` launch profile. Any other backend port needs `run = dll`.
 
 Secrets are read from files by the child process only. They never appear in arguments, logs or this config. The JWT signing key stays in backend user-secrets.
 
@@ -62,8 +67,12 @@ Secrets are read from files by the child process only. They never appear in argu
 .\tests\run-template-tests.ps1 -WorkDir <new empty folder> -GitRepoClean <clean git checkout> -GitCommit <its HEAD>
 ```
 
-- **How it tests.** It uses only dummy files, fake listeners on ports 47101–47103 and an unreachable SQL address.
-- **Result on 4 Dec 2026:** 24 of 24 PASS.
+- **How it tests.** It uses only:
+  - dummy files;
+  - a folder whose name contains a double space and `' [ ] & $ ;`;
+  - fake listeners on ports 47101–47106;
+  - an unreachable SQL address.
+- **Optional `-VenvPython`.** Point it at a **non-production** venv `python.exe` to run the venv-identity cases. Without it those cases report SKIP.
 - **Not verified:**
   - a Start or Stop against the real services;
   - a fresh PC 2 install;

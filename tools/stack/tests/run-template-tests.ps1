@@ -1,13 +1,14 @@
-# Fixture tests for aeroguard-stack.ps1. Harmless only: dummy files in a temp folder, fake TCP listeners on ports 47101-47103,
+# Fixture tests for aeroguard-stack.ps1. Harmless only: dummy files in a temp folder, fake TCP listeners on ports 47101-47106,
 # a deliberately unreachable SQL address. No AeroGuard service, catalog, media root or credential is touched.
+# -VenvPython (optional): a NON-production venv python.exe for the venv-identity cases; without it they report SKIP.
 [CmdletBinding(PositionalBinding = $false)]
-param([Parameter(Mandatory)][string]$WorkDir, [Parameter(Mandatory)][string]$GitRepoClean, [Parameter(Mandatory)][string]$GitCommit)
+param([Parameter(Mandatory)][string]$WorkDir, [Parameter(Mandatory)][string]$GitRepoClean, [Parameter(Mandatory)][string]$GitCommit, [string]$VenvPython)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $stack = Join-Path $root 'aeroguard-stack.ps1'
 if (Test-Path $WorkDir) { throw "ABORT: $WorkDir exists" }
 New-Item -ItemType Directory $WorkDir | Out-Null
-foreach ($p in 47101, 47102, 47103) { if (Get-NetTCPConnection -State Listen -LocalPort $p -ErrorAction SilentlyContinue) { throw "ABORT: fixture port $p busy" } }
+foreach ($p in 47101..47106) { if (Get-NetTCPConnection -State Listen -LocalPort $p -ErrorAction SilentlyContinue) { throw "ABORT: fixture port $p busy" } }
 $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 $results = New-Object System.Collections.Generic.List[string]; $fail = 0
 
@@ -21,7 +22,7 @@ New-Item -ItemType Directory "$WorkDir\photon-data", "$WorkDir\media" | Out-Null
 $appSha = (Get-FileHash "$svcDir\app_contract_v1.py").Hash.ToLower(); $ptSha = (Get-FileHash "$WorkDir\dummy.pt").Hash.ToLower()
 
 function New-Cfg($name, [scriptblock]$edit) {
-    $c = [ordered]@{ environment = 'REAL'; ports = [ordered]@{ photon = 47102; fastapi = 47103; backend = 47101 }; sqlServer = 'tcp:127.0.0.1,1'
+    $c = [ordered]@{ environment = 'REAL'; ports = [ordered]@{ photon = 47102; fastapi = 47103; backend = 47101; ui = 47104 }; sqlServer = 'tcp:127.0.0.1,1'
         catalog = 'AeroGuard_RealFixture'; expectedMigrations = 11; protectedCatalogs = @('AeroGuard_Manual'); mediaRoot = "$WorkDir\media"; protectedMediaRoots = @()
         ffmpeg = "$WorkDir\ffmpeg.exe"; pmtiles = $null; logDir = "$WorkDir\logs"
         photon = [ordered]@{ enabled = $true; java = $ps; jar = "$WorkDir\photon.jar"; dataDir = "$WorkDir\photon-data" }
@@ -81,6 +82,45 @@ try {
     $results.Add("T23-ours-stopped-foreign-alive|$(if (-not (Get-Process -Id $ours.Id -ErrorAction SilentlyContinue) -and (Get-Process -Id $foreign.Id -ErrorAction SilentlyContinue)) { 'PASS' } else { $fail++; 'FAIL' })|ours $($ours.Id) gone, foreign $($foreign.Id) alive")
 } finally {
     foreach ($p in $foreign, $ours) { if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { Stop-Process -Id $p.Id -Force } }
+}
+# E2E fail-closed gate, no-build port guard
+$e2e = New-Cfg 't24' { param($c) $c.environment = 'E2E'; $c.catalog = 'AeroGuard_E2E_Fixture' }
+Invoke-Case 'T24-e2e-start-blocked' 'E2E Start/Serve is blocked' $e2e 'E2E' 'Start' @('-DryRun')
+Invoke-Case 'T25-e2e-serve-blocked' 'E2E Start/Serve is blocked' $e2e 'E2E' 'Serve' @('-Service', 'backend')
+Invoke-Case 'T26-e2e-check-still-allowed' 'CHECK PASS' $e2e 'E2E' 'Check'
+Invoke-Case 'T27-nobuild-needs-5181' 'always binds 5181' (New-Cfg 't27' { param($c) $c.backend.enabled = $true; $c.backend.run = 'no-build' }) 'REAL' 'Check'
+# paths with a double space and ' [ ] & $ ; (quoting and wildcard safety)
+$odd = Join-Path $WorkDir 'odd  dir '' [x] & $y ;'; [void][IO.Directory]::CreateDirectory($odd)
+$oddSvc = Join-Path $odd 'svc [1]'; [void][IO.Directory]::CreateDirectory($oddSvc)
+[IO.File]::WriteAllText((Join-Path $oddSvc 'app_contract_v1.py'), '# dummy'); [IO.File]::WriteAllText((Join-Path $oddSvc '.env'), 'X=1')
+$oddApp = (Get-FileHash -LiteralPath (Join-Path $oddSvc 'app_contract_v1.py')).Hash.ToLower()
+Invoke-Case 'T28-env-file-found-in-bracketed-path' 'a \.env exists beside the service' (New-Cfg 't28' { param($c) $c.photon.enabled = $false; $c.fastapi.enabled = $true; $c.fastapi.serviceDir = $oddSvc; $c.fastapi.appSha256 = $oddApp }) 'REAL' 'Check'
+$node = (Get-Command node -ErrorAction SilentlyContinue).Source
+if (-not $node) { $results.Add('T29-T32-ui-start-stop-odd-path|SKIP|node not found') } else {
+    $fe = Join-Path $odd 'fe'; $web = Join-Path $fe 'web'; $ngDir = Join-Path $web 'node_modules\@angular\cli\bin'; [void][IO.Directory]::CreateDirectory($ngDir)
+    [IO.File]::WriteAllText((Join-Path $ngDir 'ng.js'), "const p=+process.argv[process.argv.indexOf('--port')+1];require('http').createServer((q,r)=>{r.writeHead(200);r.end('ok')}).listen(p,'127.0.0.1');")
+    $g = @('-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid'); git -C $fe init -q; git -C $fe @g add -A; git -C $fe @g commit -q -m fixture
+    $uiTmp = New-Cfg 't29' { param($c) $c.photon.enabled = $false; $c.logDir = (Join-Path $odd 'logs'); $c.frontend = [ordered]@{ enabled = $true; webDir = $web; commit = (git -C $fe rev-parse --short=7 HEAD); ngConfiguration = 'fixture' } }
+    $uiCfg = Join-Path $odd 'ui cfg.json'; [IO.File]::Copy($uiTmp, $uiCfg)
+    try {
+        Invoke-Case 'T29-ui-start-odd-path' '(?s)ui started on 47104 and healthy.*START PASS' $uiCfg 'REAL' 'Start'
+        Invoke-Case 'T30-ui-status-ours' 'ui\s+47104\s+OURS' $uiCfg 'REAL' 'Status'
+        Invoke-Case 'T31-ui-stop-verified' 'stopped ui on 47104' $uiCfg 'REAL' 'Stop' @('-Force')
+        Start-Sleep 1
+        $results.Add("T32-ui-listener-gone|$(if (-not (Get-NetTCPConnection -State Listen -LocalPort 47104 -ErrorAction SilentlyContinue)) { 'PASS' } else { $fail++; 'FAIL' })|47104")
+    } finally { foreach ($id in @(Get-NetTCPConnection -State Listen -LocalPort 47104 -ErrorAction SilentlyContinue).OwningProcess) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }
+}
+# venv python identity: the listener is the base interpreter; OURS only when its parent is the configured venv python
+if (-not $VenvPython) { $results.Add('T33-T34-venv-identity|SKIP|no -VenvPython given') } else {
+    $pyHome = (Get-Content -LiteralPath (Join-Path (Split-Path (Split-Path $VenvPython)) 'pyvenv.cfg') | Where-Object { $_ -match '^home\s*=\s*(.+)$' } | ForEach-Object { $Matches[1].Trim() })
+    $code = "import socket,sys,time; s=socket.socket(); s.bind(('127.0.0.1',int(sys.argv[-1]))); s.listen(); time.sleep(120)"
+    $venv = Start-Process $VenvPython -PassThru -WindowStyle Hidden -ArgumentList "-c `"$code`" uvicorn app_contract_v1:app --port 47105"
+    $base = Start-Process (Join-Path $pyHome 'python.exe') -PassThru -WindowStyle Hidden -ArgumentList "-c `"$code`" uvicorn app_contract_v1:app --port 47106"
+    try {
+        Wait-Port 47105; Wait-Port 47106
+        Invoke-Case 'T33-venv-child-is-ours' 'fastapi\s+47105\s+OURS' (New-Cfg 't33' { param($c) $c.photon.enabled = $false; $c.fastapi.enabled = $true; $c.fastapi.python = $VenvPython; $c.ports.fastapi = 47105 }) 'REAL' 'Status'
+        Invoke-Case 'T34-base-python-direct-is-foreign' 'fastapi\s+47106\s+FOREIGN' (New-Cfg 't34' { param($c) $c.photon.enabled = $false; $c.fastapi.enabled = $true; $c.fastapi.python = $VenvPython; $c.ports.fastapi = 47106 }) 'REAL' 'Status'
+    } finally { foreach ($p in $venv, $base) { cmd /c "taskkill /PID $($p.Id) /T /F >nul 2>&1" } }
 }
 $results.Add("SUMMARY|cases=$($results.Count)|failed=$fail|$(if ($fail -eq 0) { 'PASS' } else { 'FAIL' })")
 $results | Set-Content "$WorkDir\results.txt" -Encoding utf8

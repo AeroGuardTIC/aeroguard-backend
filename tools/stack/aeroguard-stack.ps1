@@ -23,6 +23,7 @@ function Get-Sha($f) { (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToL
 
 # ---------- 1. config + environment identity ----------
 Assert-That (Test-Path -LiteralPath $Config) "config not found: $Config"
+$Config = (Resolve-Path -LiteralPath $Config).ProviderPath  # the Serve child must get an absolute path
 $raw = Get-Content -LiteralPath $Config -Raw
 Assert-That ($raw -notmatch '<[A-Za-z][^>]*>') 'config still contains <placeholders>; copy the example and fill every value'
 $c = $raw | ConvertFrom-Json
@@ -32,6 +33,8 @@ Assert-That ($c.environment -in 'REAL', 'E2E', 'RECOVERY') "unknown environment 
 Assert-That ($c.environment -eq $Environment) "config is for '$($c.environment)' but -Environment is '$Environment'; refusing to guess"
 Assert-That (-not $c.PSObject.Properties['jwtSigningKeyFile']) 'dedicated E2E JWT key is PROPOSED only (Stage 0 checklist section H); not implemented in this launcher'
 if ($Environment -eq 'RECOVERY') { Assert-That ($Action -in 'Check', 'Status') 'RECOVERY (PC 2) is verification only: services are never started or stopped there' }
+# Fail closed: lifted only by a reviewed change after the TL approves GO-4/5 (E2E migrations 9-11) and a dedicated E2E JWT key.
+if ($Environment -eq 'E2E') { Assert-That ($Action -in 'Check', 'Status', 'Stop') 'E2E Start/Serve is blocked until GO-4/5 (AeroGuard_E2E migrations 9-11) and dedicated E2E JWT isolation are approved' }
 $protected = @($c.protectedCatalogs) + @('AeroGuard', 'AeroGuard_Manual')
 Assert-That ($c.catalog -and $c.catalog -notin $protected) "catalog '$($c.catalog)' is protected or empty"
 $pattern = @{ REAL = '^AeroGuard_Real[A-Za-z0-9_]+$'; E2E = '^AeroGuard_E2E[A-Za-z0-9_]*$'; RECOVERY = '_PC2Check_' }[$Environment]
@@ -39,6 +42,7 @@ Assert-That ($c.catalog -match $pattern) "catalog '$($c.catalog)' does not belon
 foreach ($k in @($c.backend.env.PSObject.Properties.Name)) { Assert-That ($k -notmatch '(?i)password|apikey|signingkey|secret|token|connectionstrings') "backend.env must not carry secrets or connection strings ($k); use the *File settings" }
 $ports = [ordered]@{}; foreach ($s in 'photon', 'fastapi', 'backend', 'ui') { if ($c.$s -and $c.$s.enabled) { $ports[$s] = [int]$c.ports.$s } }
 foreach ($s in $ports.Keys) { Assert-That ($ports[$s] -gt 1024 -and $ports[$s] -lt 65536) "invalid port for $s" }
+if ($ports.Contains('backend') -and $c.backend.run -ne 'dll') { Assert-That ($ports.backend -eq 5181) 'backend run=no-build uses launch profile http, which always binds 5181; use run=dll for any other port' }
 $mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 
 # ---------- 2. process identity ----------
@@ -47,7 +51,14 @@ function Get-ProcInfo($id) {
     $p = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
     if (-not $p) { return $null }
     $o = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue
-    [pscustomobject]@{ Id = [int]$p.ProcessId; Path = [string]$p.ExecutablePath; Command = [string]$p.CommandLine; Created = [string]$p.CreationDate; Sid = [string]$o.Sid }
+    [pscustomobject]@{ Id = [int]$p.ProcessId; ParentId = [int]$p.ParentProcessId; Path = [string]$p.ExecutablePath; Command = [string]$p.CommandLine
+        Created = [string]$p.CreationDate; CreatedAt = $p.CreationDate; Sid = [string]$o.Sid }
+}
+# A Windows venv python.exe is a launcher: the listener is the base interpreter, started by the configured venv python.
+function Test-VenvChild($p) {
+    $parent = Get-ProcInfo $p.ParentId
+    $parent -and $parent.Sid -eq $mySid -and (Test-Same $parent.Path $c.fastapi.python) -and $parent.CreatedAt -le $p.CreatedAt -and
+    $parent.Command -match 'uvicorn\s+app_contract_v1:app' -and $parent.Command -match "--port\s+$($ports.fastapi)\b"
 }
 function Test-Same($a, $b) { $a -and $b -and [string]::Equals([IO.Path]::GetFullPath($a), [IO.Path]::GetFullPath($b), [StringComparison]::OrdinalIgnoreCase) }
 function Test-Ours($svc, $p) {
@@ -55,7 +66,7 @@ function Test-Ours($svc, $p) {
     $port = $ports[$svc]; $cmd = $p.Command
     switch ($svc) {
         'photon' { (Test-Same $p.Path $c.photon.java) -and $cmd.Contains($c.photon.jar) -and $cmd -match "-listen-port\s+$port\b" }
-        'fastapi' { (Test-Same $p.Path $c.fastapi.python) -and $cmd -match 'uvicorn\s+app_contract_v1:app' -and $cmd -match "--port\s+$port\b" }
+        'fastapi' { $cmd -match 'uvicorn\s+app_contract_v1:app' -and $cmd -match "--port\s+$port\b" -and ((Test-Same $p.Path $c.fastapi.python) -or (Test-VenvChild $p)) }
         'backend' { if ($c.backend.run -eq 'dll') { $cmd.Contains($c.backend.dll) } else { Test-Same $p.Path (Join-Path $c.backend.dir 'src\AeroGuard.Api\bin\Debug\net10.0\AeroGuard.Api.exe') } }
         'ui' { [IO.Path]::GetFileName($p.Path) -ieq 'node.exe' -and $cmd.Contains($c.frontend.webDir) -and $cmd -match "--port\s+$port\b" }
     }
@@ -77,7 +88,7 @@ function Invoke-Checks {
         Assert-That (Test-Path -LiteralPath (Join-Path $c.fastapi.serviceDir 'app_contract_v1.py')) 'fastapi service source missing'
         Assert-That ((Get-Sha (Join-Path $c.fastapi.serviceDir 'app_contract_v1.py')) -eq $c.fastapi.appSha256) 'fastapi service source differs from the approved app_contract_v1.py'
         Assert-That ((Get-Sha $c.fastapi.checkpoint) -eq $c.fastapi.checkpointSha256) 'MODEL IDENTITY MISMATCH: checkpoint SHA-256 differs from the approved Exp05 checkpoint'
-        Assert-That (-not (Test-Path (Join-Path $c.fastapi.serviceDir '.env'))) 'a .env exists beside the service; the key must come from fastapi.keyFile only'
+        Assert-That (-not (Test-Path -LiteralPath (Join-Path $c.fastapi.serviceDir '.env')))'a .env exists beside the service; the key must come from fastapi.keyFile only'
         Assert-That ((Get-Item -LiteralPath $c.fastapi.keyFile).Length -ge 24) 'service key file is shorter than 24 bytes'
         $r.fastapi = 'source + checkpoint identity OK, key file present (value never read here)'
     }
@@ -143,7 +154,7 @@ function Invoke-Serve($svc) {
             if ($c.backend.run -eq 'dll') { Set-Location -LiteralPath (Split-Path $c.backend.dll); & dotnet $c.backend.dll }
             else { Set-Location -LiteralPath $c.backend.dir; & dotnet run --no-build --project src\AeroGuard.Api --launch-profile http }
         }
-        'ui' { Set-Location -LiteralPath $c.frontend.webDir; & node node_modules\@angular\cli\bin\ng.js serve --configuration $c.frontend.ngConfiguration --port $ports.ui }
+        'ui' { Set-Location -LiteralPath $c.frontend.webDir; & node (Join-Path $c.frontend.webDir 'node_modules\@angular\cli\bin\ng.js') serve --configuration $c.frontend.ngConfiguration --port $ports.ui }
     }
 }
 function Wait-Healthy($svc, $sec) {
@@ -180,8 +191,11 @@ switch ($Action) {
         foreach ($s in $plan) {
             Assert-That ((Get-PortState $s).State -eq 'DOWN') "port $($ports[$s]) ($s) changed state; stopping"
             $log = Join-Path $c.logDir "$s.log"
-            Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
-                "& '$self' -Config '$Config' -Environment $Environment -Action Serve -Service $s *> '$log'") | Out-Null
+            # Single-quoted literals ('' escapes ') sent as -EncodedCommand: Start-Process does not quote arguments in PowerShell 5.1.
+            $lit = { param($v) "'" + ($v -replace "'", "''") + "'" }
+            $serve = "& $(& $lit $self) -Config $(& $lit $Config) -Environment $Environment -Action Serve -Service $s *> $(& $lit $log)"
+            Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
+                [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($serve))) | Out-Null
             Wait-Healthy $s $(if ($s -eq 'ui') { 240 } else { 180 })
             if ($s -eq 'fastapi') { Test-ModelIdentity }
             "$s started on $($ports[$s]) and healthy"
