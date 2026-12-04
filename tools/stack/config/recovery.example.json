@@ -1,0 +1,11 @@
+﻿{
+  "_note": "RECOVERY (PC 2) template: verification only. The launcher refuses Start/Stop for this environment; PC 2 restores use evidence\\scripts\\pc2-verify-restore.ps1 from the recovery package with unique *_PC2Check_<stamp> catalogs and never REPLACE.",
+  "environment": "RECOVERY",
+  "ports": {},
+  "catalog": "<db>_PC2Check_<stamp>",
+  "protectedCatalogs": [ "AeroGuard", "AeroGuard_Manual" ],
+  "photon":   { "enabled": false },
+  "fastapi":  { "enabled": false },
+  "backend":  { "enabled": false },
+  "frontend": { "enabled": false }
+}
