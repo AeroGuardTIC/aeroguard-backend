@@ -193,7 +193,8 @@ switch ($Action) {
             $log = Join-Path $c.logDir "$s.log"
             # Single-quoted literals ('' escapes ') sent as -EncodedCommand: Start-Process does not quote arguments in PowerShell 5.1.
             $lit = { param($v) "'" + ($v -replace "'", "''") + "'" }
-            $serve = "& $(& $lit $self) -Config $(& $lit $Config) -Environment $Environment -Action Serve -Service $s *> $(& $lit $log)"
+            # Out-File -LiteralPath: the *> redirect treats [ ] in the log path as wildcards in PowerShell 5.1.
+            $serve = "& $(& $lit $self) -Config $(& $lit $Config) -Environment $Environment -Action Serve -Service $s *>&1 | Out-File -LiteralPath $(& $lit $log) -Encoding utf8"
             Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
                 [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($serve))) | Out-Null
             Wait-Healthy $s $(if ($s -eq 'ui') { 240 } else { 180 })
