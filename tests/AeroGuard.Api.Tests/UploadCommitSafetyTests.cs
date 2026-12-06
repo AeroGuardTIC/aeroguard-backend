@@ -198,6 +198,29 @@ public class UploadCommitSafetyTests(FaultyStorageFactory factory) : AnalysisTes
         Storage.Delete(key); // test clean-up of the deliberately kept file
     }
 
+    [Fact]
+    public async Task Retry_with_the_same_key_after_a_failure_recovers_cleanly()
+    {
+        var (_, user, _, flight) = await ArrangeFlightAsync();
+        TrackPromotes();
+        var png = SyntheticMedia.Png(209);
+        var key = $"b1r-{Guid.NewGuid():N}";
+
+        var (_, firstError) = await UploadDirectAsync(user.Id, flight.Code, png, key, interceptors: new SaveFaultInterceptor());
+        var (retry, retryError) = await UploadDirectAsync(user.Id, flight.Code, png, key);
+
+        Assert.IsType<InvalidOperationException>(firstError);
+        Assert.Null(retryError);
+        Assert.True(retry!.Succeeded);
+        Assert.False(retry.Value!.Replayed); // the failed attempt left no receipt, so the retry stores the file anew
+        Assert.Equal(2, _promoted.Count);
+        var (failedKey, storedKey) = (_promoted.First(), _promoted.Last());
+        Assert.False(RowStored(failedKey) || FileStored(failedKey), "the failed attempt left nothing behind");
+        Assert.True(RowStored(storedKey) && FileStored(storedKey));
+        Assert.Equal(Sha(png), retry.Value.Value.Sha256);
+        Assert.Equal(1, WithDb(db => db.IdempotencyRecords.Count(r => r.Key == key)));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
