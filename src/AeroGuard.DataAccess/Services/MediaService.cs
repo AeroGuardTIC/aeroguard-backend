@@ -103,44 +103,61 @@ public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, 
 
             await storage.PromoteAsync(staged, finalKey, ct);
             keepStaged = true; // the staged file is now the stored original
-            await using var tx = await db.Database.BeginTransactionAsync(ct);
-            db.MediaAssets.Add(asset);
-            db.OperationalAuditEvents.Add(new OperationalAuditEvent
-            {
-                OrganizationUnitId = target.Mission.OrganizationUnitId, MissionId = target.Mission.Id, FlightId = target.Flight.Id,
-                Action = "MEDIA_UPLOADED", ActorUserId = actor.Id, OccurredAtUtc = now,
-                Detail = $"{format.Kind} {staged.SizeBytes} bytes sha256={Convert.ToHexString(staged.Sha256).ToLowerInvariant()}",
-            });
-            if (c.IdempotencyKey is not null)
-                db.IdempotencyRecords.Add(new IdempotencyRecord
-                {
-                    ActorUserId = actor.Id, Operation = operation, Key = c.IdempotencyKey, RequestHash = staged.Sha256,
-                    ResourceId = mediaId, CreatedAtUtc = now,
-                });
+            // B-1: from here the original sits at its final key. A client abort (ct) must not stop the commit or the clean-up,
+            // or the file would be left without a row, so this section uses CancellationToken.None. The file is deleted only
+            // while its row provably does not exist: before the commit is attempted, or when a read after a failed commit
+            // shows no row. If that read fails too, the file is kept (an accepted original is never deleted on a guess).
+            var none = CancellationToken.None;
+            var commitAttempted = false;
             try
             {
-                await db.SaveChangesAsync(ct);
-                await tx.CommitAsync(ct);
-            }
-            catch (DbUpdateException)
-            {
-                // Never leave an unreferenced original behind.
-                await tx.RollbackAsync(ct);
-                db.ChangeTracker.Clear();
-                storage.Delete(finalKey);
-                if (c.IdempotencyKey is not null)
+                await using var tx = await db.Database.BeginTransactionAsync(none);
+                db.MediaAssets.Add(asset);
+                db.OperationalAuditEvents.Add(new OperationalAuditEvent
                 {
-                    var winner = await db.IdempotencyRecords.AsNoTracking().SingleOrDefaultAsync(
-                        r => r.ActorUserId == actor.Id && r.Operation == operation && r.Key == c.IdempotencyKey, ct);
-                    if (winner is not null)
-                        return winner.RequestHash.SequenceEqual(staged.Sha256)
-                            ? await ReplayAsync(actor, winner.ResourceId, ct)
-                            : Fail<Created<MediaDto>>(ServiceError.IdempotencyConflict, "This Idempotency-Key was already used with a different file.");
+                    OrganizationUnitId = target.Mission.OrganizationUnitId, MissionId = target.Mission.Id, FlightId = target.Flight.Id,
+                    Action = "MEDIA_UPLOADED", ActorUserId = actor.Id, OccurredAtUtc = now,
+                    Detail = $"{format.Kind} {staged.SizeBytes} bytes sha256={Convert.ToHexString(staged.Sha256).ToLowerInvariant()}",
+                });
+                if (c.IdempotencyKey is not null)
+                    db.IdempotencyRecords.Add(new IdempotencyRecord
+                    {
+                        ActorUserId = actor.Id, Operation = operation, Key = c.IdempotencyKey, RequestHash = staged.Sha256,
+                        ResourceId = mediaId, CreatedAtUtc = now,
+                    });
+                try
+                {
+                    await db.SaveChangesAsync(none);
+                    commitAttempted = true;
+                    await tx.CommitAsync(none);
                 }
+                catch (DbUpdateException)
+                {
+                    // Never leave an unreferenced original behind.
+                    await tx.RollbackAsync(none);
+                    db.ChangeTracker.Clear();
+                    storage.Delete(finalKey);
+                    if (c.IdempotencyKey is not null)
+                    {
+                        var winner = await db.IdempotencyRecords.AsNoTracking().SingleOrDefaultAsync(
+                            r => r.ActorUserId == actor.Id && r.Operation == operation && r.Key == c.IdempotencyKey, none);
+                        if (winner is not null)
+                            return winner.RequestHash.SequenceEqual(staged.Sha256)
+                                ? await ReplayAsync(actor, winner.ResourceId, ct)
+                                : Fail<Created<MediaDto>>(ServiceError.IdempotencyConflict, "This Idempotency-Key was already used with a different file.");
+                    }
+                    throw;
+                }
+            }
+            catch (Exception e) when (e is not DbUpdateException)
+            {
+                db.ChangeTracker.Clear();
+                if (!commitAttempted || await RowProvablyAbsentAsync(mediaId))
+                    storage.Delete(finalKey);
                 throw;
             }
 
-            await progress.RecalculateAsync(target.Flight.Id, actor.Id, ct);
+            await progress.RecalculateAsync(target.Flight.Id, actor.Id, none); // the row is committed: keep flight progress in step
             var dto = (await ProjectAsync(actor, db.MediaAssets.Where(a => a.Id == mediaId), ct)).Single();
             return ServiceResult<Created<MediaDto>>.Ok(new Created<MediaDto>(dto, false));
         }
@@ -241,6 +258,19 @@ public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, 
             await db.SaveChangesAsync(ct);
         }
         return await GetAsync(actorId, mediaId, ct);
+    }
+
+    /// <summary>B-1: true only when a fresh read shows no row for the media; false when the row exists or the read fails.</summary>
+    private async Task<bool> RowProvablyAbsentAsync(Guid mediaId)
+    {
+        try
+        {
+            return !await db.MediaAssets.AsNoTracking().AnyAsync(a => a.Id == mediaId, CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private IQueryable<MediaAsset> VisibleMedia(OperationalActor actor) =>
