@@ -16,7 +16,15 @@ public sealed class FaultInjectingMediaStorage(IMediaStorage inner) : IMediaStor
     public Stream OpenRead(string key) => OnOpenRead?.Invoke(key) ?? inner.OpenRead(key);
     public Task<StagedUpload> StageAsync(Stream source, long maxBytes, CancellationToken ct) => inner.StageAsync(source, maxBytes, ct);
     public Stream OpenStaged(StagedUpload staged) => inner.OpenStaged(staged);
-    public Task PromoteAsync(StagedUpload staged, string finalKey, CancellationToken ct) => inner.PromoteAsync(staged, finalKey, ct);
+    /// <summary>Runs after the real promote (B-1 tests: record the final key, or abort the request at that point).</summary>
+    public Func<string, Task>? OnPromoted { get; set; }
+
+    public async Task PromoteAsync(StagedUpload staged, string finalKey, CancellationToken ct)
+    {
+        await inner.PromoteAsync(staged, finalKey, ct);
+        if (OnPromoted is { } hook)
+            await hook(finalKey);
+    }
     public void DiscardStaged(StagedUpload staged) => inner.DiscardStaged(staged);
     public Task<(long Size, byte[] Sha256)> ImportFileAsync(string localPath, string finalKey, CancellationToken ct) => inner.ImportFileAsync(localPath, finalKey, ct);
     public string GetLocalPath(string key) => inner.GetLocalPath(key);
