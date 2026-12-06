@@ -25,6 +25,12 @@ public record DashboardMissionDto(string Code, string Name, string State);
 /// D65 role dashboard: counts of existing records within the caller's scope only (SPHI: own unit; PHI: own missions).
 /// Lifecycle, media, AI-processing and detection axes are kept separate. MOCK detections are synthetic and are
 /// never part of RealDetections. Panels listed in NotAvailable are deliberately absent, not zero.
+/// R8 (DEC-B6, G6) AI counters, all over the CURRENT run (per image/frame the newest run; per item its latest attempt):
+/// CurrentAiFindings = every box of the current run; RealDetections + MockDetections = the current boxes at or above
+/// ReviewThreshold (D34, test/demo only; null = no threshold), split by provenance; AiPotentialFindingsByClass = the REAL
+/// ones by the model's class label (never MOCK); ReviewOutcomes.Correct = human-accepted (WrongClass separate);
+/// MissedByAi = current no-box images/frames whose effective human verdict is INCORRECT (a risk the AI missed).
+/// Raw detections (every stored box of every attempt) are audit-only and deliberately not on the dashboard.
 /// </summary>
 public record DashboardDto(
     string Scope, string UnitCode, DateOnly? From, DateOnly? To,
@@ -38,7 +44,9 @@ public record DashboardDto(
     IReadOnlyList<DashboardMissionDto> SelectedMissions,
     IReadOnlyList<DashboardMissionDto> AvailableMissions,
     ReviewOutcomesDto ReviewOutcomes,
-    IReadOnlyList<ActivityDto> RecentActivity);
+    IReadOnlyList<ActivityDto> RecentActivity,
+    int CurrentAiFindings, double? ReviewThreshold, int MissedByAi,
+    IReadOnlyDictionary<string, int> AiPotentialFindingsByClass);
 
 public interface IDashboardService
 {
