@@ -119,6 +119,15 @@ public class AccountService(
             : ServiceResult<AccountSummary>.Fail(ServiceError.NotFound);
     }
 
+    public async Task<ServiceResult<IReadOnlyList<OrgUnitDto>>> ListOrganizationUnitsAsync(Guid actorId, CancellationToken ct = default)
+    {
+        var actor = await ActiveActorAsync(actorId);
+        if (actor is null || await RoleOfAsync(actor.Id, ct) != RoleKeys.SuperAdmin)
+            return ServiceResult<IReadOnlyList<OrgUnitDto>>.Fail(ServiceError.Forbidden);
+        return ServiceResult<IReadOnlyList<OrgUnitDto>>.Ok(await db.OrganizationUnits.AsNoTracking()
+            .OrderBy(o => o.Code).Select(o => new OrgUnitDto(o.Code, o.Name)).ToListAsync(ct));
+    }
+
     public async Task<ServiceResult<IReadOnlyList<AccountRowDto>>> ListAsync(Guid actorId, CancellationToken ct = default)
     {
         var actor = await ActiveActorAsync(actorId);

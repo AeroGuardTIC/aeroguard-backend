@@ -13,6 +13,9 @@ public record CreatedAccount(Guid Id, string PublicUid, string RoleKey, string T
 
 public record AccountSummary(string PublicUid, string FullName, string RoleKey, string AccountStatus, string? OrganizationUnitCode);
 
+/// <summary>R7: an organization unit as offered to the Super Admin's SPHI form (code and name only).</summary>
+public record OrgUnitDto(string Code, string Name);
+
 /// <summary>Account-only directory row (S06 §06.2). Status PENDING = active but the temporary password is not yet replaced.</summary>
 public record AccountRowDto(string Uid, string Name, string? Email, string RoleKey, string Status, DateTime? LastLoginUtc, string? Unit);
 
@@ -31,6 +34,9 @@ public interface IAccountService
     Task<ServiceResult<AccountSummary>> PromoteToSphiAsync(Guid actorId, PromoteCommand command, CancellationToken ct = default);
 
     Task<ServiceResult<AccountSummary>> GetAsync(Guid actorId, string publicUid, CancellationToken ct = default);
+
+    /// <summary>R7: SUPER_ADMIN only. Every organization unit, ordered by code, for choosing the new SPHI's unit.</summary>
+    Task<ServiceResult<IReadOnlyList<OrgUnitDto>>> ListOrganizationUnitsAsync(Guid actorId, CancellationToken ct = default);
 
     /// <summary>SUPER_ADMIN: every account. SPH: the PHIs of its own unit. PHI: forbidden.</summary>
     Task<ServiceResult<IReadOnlyList<AccountRowDto>>> ListAsync(Guid actorId, CancellationToken ct = default);

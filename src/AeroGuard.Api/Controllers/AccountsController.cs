@@ -33,6 +33,15 @@ public class AccountsController(IAccountService accounts) : ControllerBase
         return Created(result);
     }
 
+    /// <summary>R7 (DEC-B2): units for the SA's Create SPHI form. Code and name only; creation still validates the code.</summary>
+    [HttpGet("/api/v1/org-units")]
+    [Authorize(Roles = RoleKeys.SuperAdmin)]
+    public async Task<IActionResult> OrgUnits(CancellationToken ct)
+    {
+        var result = await accounts.ListOrganizationUnitsAsync(User.GetUserId(), ct);
+        return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
+    }
+
     [HttpGet]
     [Authorize(Roles = $"{RoleKeys.SuperAdmin},{RoleKeys.Sphi}")]
     public async Task<IActionResult> List(CancellationToken ct)
