@@ -1,0 +1,20 @@
+﻿{
+  "_note": "E2E environment template (isolated: backend 5281 on AeroGuard_E2E, MOCK AI, no Photon/FastAPI). The 4501 UI is started by Playwright (npm run e2e:real), so frontend is disabled here. The launcher BLOCKS Start/Serve for E2E (Check/Status/Stop only) until GO-4/GO-5 (E2E migrations 9-11) and E2E JWT isolation are approved. Dedicated E2E JWT key: PROPOSED only (Stage 0 checklist section H); do not add jwtSigningKeyFile.",
+  "environment": "E2E",
+  "ports": { "backend": 5281 },
+  "sqlServer": "(localdb)\\MSSQLLocalDB",
+  "catalog": "AeroGuard_E2E",
+  "expectedMigrations": 11,
+  "protectedCatalogs": [ "AeroGuard", "AeroGuard_Manual", "AeroGuard_IntegrationPreview", "AeroGuard_RealExp05", "AeroGuard_RealQA" ],
+  "mediaRoot": "<E2E media root, e.g. D:\\AeroGuardTIC\\media-store-e2e>",
+  "protectedMediaRoots": [ "D:\\AeroGuardTIC\\media-store", "D:\\AeroGuardTIC\\media-store-manual" ],
+  "ffmpeg": "%LOCALAPPDATA%\\Microsoft\\WinGet\\Packages\\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-9.0.2-full_build\\bin\\ffmpeg.exe",
+  "pmtiles": null,
+  "logDir": "<private log folder>",
+  "photon":   { "enabled": false },
+  "fastapi":  { "enabled": false },
+  "backend":  { "enabled": true, "dir": "<aeroguard-backend checkout>", "commit": "b04e591", "run": "dll", "dll": "<separate E2E build output>\\AeroGuard.Api.dll",
+                "aiMode": "Mock", "bootstrapCredFile": null,
+                "env": { "ASPNETCORE_ENVIRONMENT": "Development", "AiInference__RetryDelaySeconds": "1", "RateLimiting__AuthPermitPerMinute": "600" } },
+  "frontend": { "enabled": false }
+}

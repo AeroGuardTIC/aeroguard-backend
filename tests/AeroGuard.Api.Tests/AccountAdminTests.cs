@@ -118,5 +118,30 @@ public class AccountAdminTests(AeroGuardApiFactory factory) : MediaTestBase(fact
         Assert.NotNull((await Session.LoginAsync(Client, user.PublicUid, "A fresh long passphrase 42!")).Session);
     }
 
+    [Fact]
+    public async Task Org_units_are_SA_only_code_and_name_only_and_an_unknown_code_still_fails()
+    {
+        await Factory.EnsureSeededAsync();
+        var unit = await Factory.CreateUnitAsync();
+        var sa = await LoginAsync(await Factory.CreateUserAsync(RoleKeys.SuperAdmin));
+
+        var res = await SendAsync(sa, HttpMethod.Get, "/api/v1/org-units");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var units = (await res.Content.ReadFromJsonAsync<List<OrgUnitDto>>())!;
+        Assert.Contains(units, u => u.Code == unit);
+        Assert.Contains(units, u => u.Code == AeroGuardApiFactory.Unit);
+        using (var doc = System.Text.Json.JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
+            Assert.All(doc.RootElement.EnumerateArray(), e => Assert.Equal(new[] { "code", "name" }, e.EnumerateObject().Select(p => p.Name).Order()));
+
+        foreach (var role in new[] { RoleKeys.Sphi, RoleKeys.Phi })
+            Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(await LoginAsync(await Factory.CreateUserAsync(role)), HttpMethod.Get, "/api/v1/org-units")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Client.GetAsync("/api/v1/org-units")).StatusCode);
+
+        // Listing changes nothing on creation: an unknown code is still a 400.
+        var bad = await SendAsync(sa, HttpMethod.Post, "/api/v1/accounts/sphi",
+            new { fullName = "Unit Probe", email = $"probe.{Guid.NewGuid():N}@aeroguard.test", organizationUnitCode = "NO-SUCH-UNIT" });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+    }
+
     private sealed record CreatedAccountBody(string PublicUid, string RoleKey, string TemporaryPassword);
 }
