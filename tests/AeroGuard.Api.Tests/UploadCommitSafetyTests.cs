@@ -221,6 +221,21 @@ public class UploadCommitSafetyTests(FaultyStorageFactory factory) : AnalysisTes
         Assert.Equal(1, WithDb(db => db.IdempotencyRecords.Count(r => r.Key == key)));
     }
 
+    /// <summary>
+    /// A cancelled request is a cancellation whichever layer reports it: SqlClient surfaces a token cancelled during a running
+    /// query as SqlException "Operation cancelled by user" (EF may wrap it, e.g. as a "transient failure"
+    /// InvalidOperationException) instead of OperationCanceledException. Only accepted once the test itself cancelled the
+    /// token; every evidence invariant below is still asserted.
+    /// </summary>
+    private static bool IsCancellation(Exception? e, CancellationTokenSource cts)
+    {
+        if (e is OperationCanceledException) return true;
+        for (var x = e; cts.IsCancellationRequested && x is not null; x = x.InnerException)
+            if (x is Microsoft.Data.SqlClient.SqlException sql && sql.Message.Contains("Operation cancelled by user", StringComparison.Ordinal))
+                return true;
+        return false;
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -234,7 +249,7 @@ public class UploadCommitSafetyTests(FaultyStorageFactory factory) : AnalysisTes
 
         var outcomes = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => UploadDirectAsync(user.Id, flight.Code, png, key, cts.Token)));
 
-        Assert.All(outcomes, o => Assert.True(o.Result?.Succeeded == true || o.Error is OperationCanceledException, $"unexpected outcome: {o.Error}"));
+        Assert.All(outcomes, o => Assert.True(o.Result?.Succeeded == true || IsCancellation(o.Error, cts), $"unexpected outcome: {o.Error}"));
         Assert.NotEmpty(_promoted);
         Assert.All(_promoted, k => Assert.Equal(RowStored(k), FileStored(k))); // no orphan file, no row without its file
         Assert.Single(_promoted, RowStored);
