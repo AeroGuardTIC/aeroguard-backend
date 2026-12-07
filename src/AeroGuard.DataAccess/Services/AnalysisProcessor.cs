@@ -173,8 +173,17 @@ SELECT Id, DeliveryCount FROM @claimed;").ToListAsync(ct);
         if (state is AnalysisJobState.Queued or AnalysisJobState.Processing)
             return;
         var flightCode = await db.Flights.Where(f => f.Id == work.Job.FlightId).Select(f => f.Code).SingleAsync(ct);
-        Notifier.Add(db, [work.Job.RequestedByUserId], "AI", $"AI analysis {state.ToString().ToLowerInvariant()} for flight {flightCode} ({work.Job.ItemCount} item(s)).",
-            $"/flights/{flightCode}/analysis", work.Job.MissionId, clock.GetUtcNow().UtcDateTime);
+        // N1 (DEC-B2): per-state counts over the latest attempt of each item, so a retried item counts once.
+        var counts = await AnalysisService.LatestAttempts(db, work.Job.Id).GroupBy(a => a.State)
+            .Select(g => new { g.Key, N = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.N, ct);
+        var tally = string.Join(" · ", new[] { AnalysisAttemptState.Completed, AnalysisAttemptState.Failed, AnalysisAttemptState.Blocked }
+            .Where(s => s == AnalysisAttemptState.Completed || counts.GetValueOrDefault(s) > 0)
+            .Select(s => $"{counts.GetValueOrDefault(s)} {s.ToString().ToLowerInvariant()}"));
+        // Something completed → human review is next (the review page's R3 landing = first required item). Nothing completed → retry on AI Analysis.
+        var (text, link) = state == AnalysisJobState.Failed
+            ? ($"AI analysis failed for flight {flightCode}: {tally}. Open AI Analysis to retry.", $"/flights/{flightCode}/analysis")
+            : ($"AI analysis finished for flight {flightCode}: {tally}. Potential findings are ready for human review.", $"/flights/{flightCode}/review");
+        Notifier.Add(db, [work.Job.RequestedByUserId], "AI", text, link, work.Job.MissionId, clock.GetUtcNow().UtcDateTime);
         await db.SaveChangesAsync(ct);
         await progress.RecalculateAsync(work.Job.FlightId, work.Attempt.RequestedByUserId, ct);
     }

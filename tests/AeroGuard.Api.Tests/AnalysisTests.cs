@@ -111,6 +111,10 @@ public abstract class AnalysisTestBase(AeroGuardApiFactory factory) : MediaTestB
     protected Guid FlightId(Business.Missions.FlightDto f) => WithDb(db => db.Flights.Single(x => x.Code == f.Code).Id);
 
     protected static object All => new { selectionMode = "ALL" };
+
+    protected async Task<List<Business.Missions.NotificationDto>> AiNotificationsAsync(Session s) =>
+        (await (await SendAsync(s, HttpMethod.Get, "/api/v1/notifications")).Content.ReadFromJsonAsync<List<Business.Missions.NotificationDto>>())!
+            .Where(n => n.Category == "AI").ToList();
 }
 
 /// <summary>BE-4 jobs against real SQL Server with the MOCK engine. MOCK proves plumbing only, never AI quality.</summary>
@@ -350,6 +354,10 @@ public class AnalysisJobTests(MockAiFactory factory) : AnalysisTestBase(factory)
         var failed = job.Items!.Single(i => i.MediaId != good.Id);
         Assert.Equal(("Failed", "IMAGE_DECODE_FAILED"), (failed.Attempts[0].State, failed.Attempts[0].FailureCode));
         Assert.DoesNotContain(await DetectionsAsync(owner, job.Id), d => d.JobItemId == failed.Id);
+        // N1: the requester gets per-state counts and a link to human review, because something completed.
+        var reviewReady = $"AI analysis finished for flight {flight.Code}: 1 completed · 1 failed. Potential findings are ready for human review.";
+        var note = Assert.Single(await AiNotificationsAsync(owner));
+        Assert.Equal((reviewReady, $"/flights/{flight.Code}/review"), (note.Text, note.Link));
 
         var retry = await SendAsync(owner, HttpMethod.Post, $"/api/v1/ai-jobs/{job.Id}/retry-failed");
         Assert.Equal(HttpStatusCode.Accepted, retry.StatusCode);
@@ -364,6 +372,9 @@ public class AnalysisJobTests(MockAiFactory factory) : AnalysisTestBase(factory)
         Assert.Equal([1, 2], history.Select(a => a.AttemptNumber));
         Assert.All(history, a => Assert.Equal("Failed", a.State)); // attempt 1 preserved, not rewritten
         Assert.Equal("Partial", job.State);
+        // The retry run notifies again; the retried item is counted once (latest attempt), not twice.
+        Assert.All(await AiNotificationsAsync(owner), n => Assert.Equal(reviewReady, n.Text));
+        Assert.Equal(2, (await AiNotificationsAsync(owner)).Count);
 
         Assert.Single(WithDb(db => db.OperationalAuditEvents.Where(e => e.FlightId == FlightId(flight) && e.Action == "AI_JOB_RETRY_REQUESTED").ToList()));
         var none = await SendAsync(owner, HttpMethod.Post, $"/api/v1/ai-jobs/{(await CreateJobAsync(owner, flight.Code, new { selectionMode = "SINGLE", mediaIds = new[] { good.Id } })).Id}/retry-failed");
@@ -453,6 +464,9 @@ public class AnalysisNoEngineTests(AeroGuardApiFactory factory) : AnalysisTestBa
         Assert.Equal(("Blocked", "AI_ENGINE_UNAVAILABLE", (string?)null), (attempt.State, attempt.FailureCode, attempt.Provenance));
         Assert.Equal("Failed", job.State);
         Assert.Empty(await DetectionsAsync(owner, job.Id));
+        // N1: nothing completed → no "review ready" wording; the link stays on AI Analysis for the retry.
+        var note = Assert.Single(await AiNotificationsAsync(owner));
+        Assert.Equal(($"AI analysis failed for flight {flight.Code}: 0 completed · 1 blocked. Open AI Analysis to retry.", $"/flights/{flight.Code}/analysis"), (note.Text, note.Link));
 
         Assert.Equal(HttpStatusCode.Accepted, (await SendAsync(owner, HttpMethod.Post, $"/api/v1/ai-jobs/{job.Id}/retry-failed")).StatusCode);
         Assert.Equal(2, (await GetJobAsync(owner, job.Id)).Items![0].Attempts.Count);
