@@ -3,8 +3,10 @@ using System.Net.Http.Json;
 using AeroGuard.Api.Tests.Support;
 using AeroGuard.Business.Analysis;
 using AeroGuard.Business.Dashboard;
+using AeroGuard.Business.Media;
 using AeroGuard.Business.Missions;
 using AeroGuard.Business.Review;
+using AeroGuard.DataAccess.Services;
 using AeroGuard.Models.Constants;
 using AeroGuard.Models.Enums;
 using static AeroGuard.Api.Tests.AuthEndpointTests;
@@ -122,6 +124,31 @@ public class DashboardTests(MockAiFactory factory) : AnalysisTestBase(factory), 
         var both = await SendAsync(sphi, HttpMethod.Get, $"/api/v1/dashboard?missionCode={missionA.Code}&missionName=x");
         Assert.Equal(HttpStatusCode.BadRequest, both.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(sphi, HttpMethod.Get, "/api/v1/dashboard?missionName=" + new string('x', 201))).StatusCode);
+    }
+
+    [Fact]
+    public async Task R8_current_findings_equal_mission_analytics_with_video_frames_and_partial_reruns()
+    {
+        var (owner, _, mission, flight) = await ArrangeFlightAsync(await Factory.CreateUnitAsync());
+        await UploadPngAsync(owner, flight.Code, 141);
+        var video = (await (await UploadAsync(owner, flight.Code, SyntheticMedia.Mp4Structure(seed: 142), "v.mp4")).Content.ReadFromJsonAsync<MediaDto>())!;
+        Assert.Equal(ExtractionOutcome.Completed, (await ProcessAsync(video.Id)).Item1);
+        var frames = (await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/media/{video.Id}/frames")).Content.ReadFromJsonAsync<List<FrameDto>>())!;
+        Assert.True(frames.Count >= 2);
+
+        var full = await CreateJobAsync(owner, flight.Code, All);          // image + every frame
+        await DrainAsync(full.Id);
+        var again = await CreateJobAsync(owner, flight.Code, All);         // full re-run replaces every source
+        await DrainAsync(again.Id);
+        var partial = await CreateJobAsync(owner, flight.Code, new { selectionMode = "SELECTED", frameIds = new[] { frames[0].Id } });
+        await DrainAsync(partial.Id);                                      // one frame re-run; the rest stay on the earlier run
+
+        var d = await DashboardAsync(owner);
+        var a = (await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/missions/{mission.Code}/analytics")).Content.ReadFromJsonAsync<MissionAnalyticsDto>())!;
+        Assert.True(a.Findings > 0);
+        Assert.Equal((a.Findings, a.MockFindings, a.RealFindings), (d.RealDetections + d.MockDetections, d.MockDetections, d.RealDetections));
+        Assert.Equal(a.Findings, d.CurrentAiFindings); // no threshold in this factory
+        Assert.Empty(d.AiPotentialFindingsByClass);   // MOCK only
     }
 
     [Fact]
