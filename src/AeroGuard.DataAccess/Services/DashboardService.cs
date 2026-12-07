@@ -12,7 +12,6 @@ public class DashboardService(AeroGuardDbContext db, Microsoft.Extensions.Option
     // Shown to clients so missing panels are never mistaken for zero.
     private static readonly string[] NotAvailable =
     [
-        "detectionsByClass: no verified model class map (D66); MOCK class labels are synthetic",
         "analyticsPdf: not implemented (S10 D67/D68); Inspection reports are on the Reports page",
     ];
 
@@ -78,15 +77,21 @@ public class DashboardService(AeroGuardDbContext db, Microsoft.Extensions.Option
         var threshold = ai.Value.ReviewConfidenceThreshold; // D34: boxes below a test/demo review threshold are not findings
         var found = await (from d in db.Detections
                            join a in latestAttempts on d.AttemptId equals a.Id
-                           where threshold == null || d.Confidence >= threshold
                            join i in db.AiJobItems on a.JobItemId equals i.Id
-                           select new { d.Id, d.Provenance, i.MediaAssetId, i.VideoFrameId, a.JobId }).ToListAsync(ct);
+                           select new { d.Id, d.Provenance, d.ClassName, d.Confidence, i.MediaAssetId, i.VideoFrameId, a.JobId }).ToListAsync(ct);
         var sourceJobs = await (from i in db.AiJobItems
                                 join j in jobs on i.JobId equals j.Id
                                 select new { i.MediaAssetId, i.VideoFrameId, j.CreatedAtUtc, JobId = j.Id }).ToListAsync(ct);
         var newestJob = sourceJobs.GroupBy(s => (s.MediaAssetId, s.VideoFrameId))
             .ToDictionary(g => g.Key, g => g.MaxBy(s => s.CreatedAtUtc)!.JobId);
-        var current = found.Where(f => newestJob.TryGetValue((f.MediaAssetId, f.VideoFrameId), out var job) && job == f.JobId).ToList();
+        var currentRun = found.Where(f => newestJob.TryGetValue((f.MediaAssetId, f.VideoFrameId), out var job) && job == f.JobId).ToList();
+        var current = currentRun.Where(f => threshold == null || f.Confidence >= threshold).ToList();
+        // R8 (DEC-B6): REAL only, by the model's own label; the class map itself awaits Kayal's confirmation (DEC-B7).
+        var byClass = current.Where(c => c.Provenance == InferenceProvenance.Real).GroupBy(c => c.ClassName)
+            .OrderByDescending(g => g.Count()).ThenBy(g => g.Key).ToDictionary(g => g.Key, g => g.Count());
+        // Same no-box rule as readiness and review (C-04 4.1): a current run without findings, decided INCORRECT by humans.
+        var evidence = await FlightEvidence.LoadAsync(db, await flights.Select(f => f.Id).ToListAsync(ct), ct, threshold);
+        var missedByAi = evidence.Values.SelectMany(e => e.Sources).Count(s => s.NoBox && s.SourceEffective == SourceVerdict.Incorrect);
 
         var outcomes = await OutcomesAsync(current.Select(c => c.Id).ToList(), ct);
         var unitCode = await db.OrganizationUnits.Where(o => o.Id == actor.UnitId).Select(o => o.Code).SingleAsync(ct);
@@ -110,7 +115,8 @@ public class DashboardService(AeroGuardDbContext db, Microsoft.Extensions.Option
             Counts<AnalysisAttemptState>(attemptStates.ToDictionary(x => x.Key, x => x.Count)),
             current.Count(x => x.Provenance == InferenceProvenance.Real),
             current.Count(x => x.Provenance == InferenceProvenance.Mock),
-            NotAvailable, selected, available, outcomes, activity));
+            NotAvailable, selected, available, outcomes, activity,
+            currentRun.Count, threshold, missedByAi, byClass));
     }
 
     private async Task<ReviewOutcomesDto> OutcomesAsync(List<long> detectionIds, CancellationToken ct)
