@@ -1,0 +1,63 @@
+using System.Net;
+using System.Net.Mail;
+using System.Threading.Channels;
+using AeroGuard.Business.Auth;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace AeroGuard.DataAccess.Integrations;
+
+/// <summary>
+/// SMTP over STARTTLS (System.Net.Mail: EnableSsl on port 587). App Password authentication only; OAuth 2.0 would need
+/// another library (not approved). Logs never contain the body, links, tokens or credentials.
+/// </summary>
+public sealed class SmtpEmailSender(IOptions<EmailOptions> options, ILogger<SmtpEmailSender> log) : IEmailSender
+{
+    public async Task<EmailSendOutcome> SendAsync(EmailMessage message, CancellationToken ct = default)
+    {
+        var o = options.Value;
+        if (o.Mode != EmailOptions.ModeSmtp || o.Validate() is not null)
+        {
+            log.LogWarning("E-mail not sent: delivery is disabled or not configured");
+            return EmailSendOutcome.Disabled;
+        }
+        if (!o.IsAllowedRecipient(message.To))
+        {
+            log.LogWarning("E-mail not sent: recipient is not on the controlled-testing allowlist");
+            return EmailSendOutcome.RecipientNotAllowed;
+        }
+
+        using var mail = new MailMessage(o.From!, message.To, message.Subject, message.TextBody) { IsBodyHtml = false };
+        using var client = new SmtpClient(o.Host, o.Port)
+        {
+            EnableSsl = true,
+            DeliveryMethod = SmtpDeliveryMethod.Network,
+            UseDefaultCredentials = false,
+            Credentials = new NetworkCredential(o.UserName, o.Password),
+            Timeout = o.SendTimeoutSeconds * 1000,
+        };
+        try
+        {
+            await client.SendMailAsync(mail, ct);
+            log.LogInformation("E-mail accepted by the SMTP server");
+            return EmailSendOutcome.Sent;
+        }
+        catch (Exception ex) when (ex is SmtpException or InvalidOperationException or IOException)
+        {
+            // Type and status code only: server replies can echo addresses, never log the message text.
+            log.LogError("E-mail delivery failed: {Type} {Status}", ex.GetType().Name, (ex as SmtpException)?.StatusCode);
+            return EmailSendOutcome.Failed;
+        }
+    }
+}
+
+/// <summary>In-memory queue between requests and the dispatch worker. shortcut: lost on restart; use a table if mail must survive restarts.</summary>
+public sealed class EmailOutbox : IEmailOutbox
+{
+    private readonly Channel<EmailMessage> _queue = Channel.CreateBounded<EmailMessage>(
+        new BoundedChannelOptions(500) { FullMode = BoundedChannelFullMode.DropWrite });
+
+    public void Enqueue(EmailMessage message) => _queue.Writer.TryWrite(message);
+
+    public ChannelReader<EmailMessage> Reader => _queue.Reader;
+}
