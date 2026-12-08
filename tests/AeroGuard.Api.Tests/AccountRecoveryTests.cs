@@ -210,6 +210,13 @@ public class AccountRecoveryTests(RecoveryApiFactory factory) : IClassFixture<Re
     }
 
     [Fact]
+    public async Task Availability_reports_off_while_smtp_is_disabled()
+    {
+        var body = await factory.NewClient().GetStringAsync("/api/v1/auth/recovery");
+        Assert.Contains("\"emailRecovery\":false", body);
+    }
+
+    [Fact]
     public async Task Verification_requires_a_signed_in_user()
     {
         var response = await factory.NewClient().PostAsync("/api/v1/auth/email/verification", null);
@@ -264,6 +271,32 @@ public class SmtpEmailSenderTests
     [Fact]
     public async Task Recipient_outside_the_allowlist_is_refused_before_any_connection() =>
         Assert.Equal(EmailSendOutcome.RecipientNotAllowed, await Sender(Smtp()).SendAsync(new EmailMessage("other@example.test", "s", "b")));
+
+    [Fact]
+    public async Task Smtp_failure_returns_failed_and_never_logs_the_password_or_body()
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop(); // nothing listens: the connection is refused locally, no external network
+        var o = Smtp(); o.Host = "127.0.0.1"; o.Port = port; o.Password = "pw-must-not-be-logged-9137"; o.SendTimeoutSeconds = 5;
+        var log = new CapturingLogger();
+
+        var outcome = await new SmtpEmailSender(Options.Create(o), log).SendAsync(new EmailMessage("allowed@example.test", "s", "body-with-link-4471"));
+
+        Assert.Equal(EmailSendOutcome.Failed, outcome);
+        Assert.NotEmpty(log.Lines);
+        Assert.DoesNotContain(log.Lines, l => l.Contains("pw-must-not-be-logged-9137") || l.Contains("body-with-link-4471") || l.Contains("allowed@example.test"));
+    }
+
+    private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger<SmtpEmailSender>
+    {
+        public List<string> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId id, TState state, Exception? ex, Func<TState, Exception?, string> f) =>
+            Lines.Add(f(state, ex) + ex);
+    }
 
     [Fact]
     public void Configuration_fails_closed()

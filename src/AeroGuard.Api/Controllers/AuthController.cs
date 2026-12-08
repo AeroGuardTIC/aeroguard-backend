@@ -17,7 +17,7 @@ public record AuthResponse(string AccessToken, DateTime AccessTokenExpiresAtUtc,
 
 [ApiController]
 [Route("api/v1/auth")]
-public class AuthController(IAuthService auth, IAccountRecoveryService recovery) : ControllerBase
+public class AuthController(IAuthService auth, IAccountRecoveryService recovery, Microsoft.Extensions.Options.IOptions<EmailOptions> email) : ControllerBase
 {
     [HttpPost("login")]
     [AllowAnonymous]
@@ -89,6 +89,12 @@ public class AuthController(IAuthService auth, IAccountRecoveryService recovery)
         var result = await auth.ChangeOwnPasswordAsync(User.GetUserId(), request.CurrentPassword ?? "", request.NewPassword ?? "", ct);
         return Issue(result);
     }
+
+    /// <summary>Whether e-mail recovery is switched on (server configuration only, never account data).</summary>
+    [HttpGet("recovery")]
+    [AllowAnonymous]
+    public IActionResult RecoveryAvailability() =>
+        Ok(new { emailRecovery = email.Value.Mode == EmailOptions.ModeSmtp && email.Value.Validate() is null });
 
     /// <summary>AUTH-SMTP: always 202 with the same body, whether or not the account exists or is eligible.</summary>
     [HttpPost("password-reset/request")]
