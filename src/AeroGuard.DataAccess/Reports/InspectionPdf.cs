@@ -25,9 +25,44 @@ internal sealed record ReportSnapshot(
 /// confidence, human verdicts and comments, pending/summary sections). Wording: potential risk, never a confirmed site.
 /// Never prints storage keys, tokens or internal ids. Readiness rules and wording come unchanged from ReportReadiness.
 /// </summary>
+/// <summary>One item of an R5 findings section: an AI box (D, numbered as in the evidence pairs) or a no-box image/frame (D null).</summary>
+internal sealed record ReportItem(string Flight, EvidenceSource Src, int No, EvidenceDetection? D);
+
+/// <summary>
+/// R5 / S7 sections from the effective human verdicts (ReviewCoverage). False positives go only to the quality appendix;
+/// anything without an effective verdict is Unresolved (FINAL is refused while any exists).
+/// </summary>
+internal sealed record ReportFindings(IReadOnlyList<ReportItem> Accepted, IReadOnlyList<ReportItem> Corrected, IReadOnlyList<ReportItem> Missed,
+    IReadOnlyList<ReportItem> FalsePositives, IReadOnlyList<ReportItem> Unresolved)
+{
+    public int FindingCount => Accepted.Count + Corrected.Count + Missed.Count;
+
+    public static ReportFindings From(IEnumerable<ReportFlight> flights)
+    {
+        List<ReportItem> acc = [], cor = [], mis = [], fp = [], unr = [];
+        foreach (var f in flights)
+            foreach (var src in f.Evidence.Sources)
+            {
+                var n = 0;
+                foreach (var d in src.Detections)
+                {
+                    var item = new ReportItem(f.Code, src, ++n, d);
+                    (d.Effective switch
+                    {
+                        DetectionVerdict.Correct => acc, DetectionVerdict.WrongClass => cor, DetectionVerdict.FalsePositive => fp, _ => unr,
+                    }).Add(item);
+                }
+                if (!src.NoBox) continue;
+                if (src.SourceEffective == SourceVerdict.Incorrect) mis.Add(new(f.Code, src, 0, null));
+                else if (src.SourceEffective is null) unr.Add(new(f.Code, src, 0, null));
+            }
+        return new(acc, cor, mis, fp, unr);
+    }
+}
+
 internal static class InspectionPdf
 {
-    public const string TemplateId = "pdf-v2";
+    public const string TemplateId = "pdf-v3";   // R5 (Abi V3, 8 Dec): findings-first order; older versions stay as stored
 
     private const string Ink = "#1F2A24";
     private const string Dark = "#0A2725";      // AG brand dark (G)
@@ -62,6 +97,7 @@ internal static class InspectionPdf
         var (statusFg, statusBg, statusRule) = s.Kind == ReportKind.Final ? (FinalFg, FinalBg, Teal) : (DraftFg, DraftBg, DraftRule);
         var mark = Image.FromBinaryData(Mark.Value);
         var watermark = Image.FromBinaryData(Watermark.Value);
+        var found = ReportFindings.From(s.Flights);
 
         return Document.Create(doc => doc.Page(page =>
         {
@@ -157,7 +193,9 @@ internal static class InspectionPdf
                     Card(r.RelativeItem(), "EVIDENCE", $"{s.Flights.Sum(f => f.MediaCount)} file(s)",
                         $"{sources.Count(x => x.FrameId is null)} image(s) · {sources.Count(x => x.FrameId is not null)} frame(s)");
                     Card(r.RelativeItem(), "ANALYSIS", $"{cnt.SourcesAnalysed} / {cnt.Sources}", $"{cnt.SourcesFailed} failed · {cnt.SourcesNotAnalysed + cnt.SourcesInProgress} pending");
-                    Card(r.RelativeItem(), "AI FINDINGS", $"{cnt.Detections}", $"REAL {cnt.RealDetections} · MOCK {cnt.MockDetections}");
+                    // S7: AI boxes are not findings; only human-verified items are counted as findings (false positives never are).
+                    Card(r.RelativeItem(), "AI BOXES", $"{cnt.Detections}", $"REAL {cnt.RealDetections} · MOCK {cnt.MockDetections}");
+                    Card(r.RelativeItem(), "FINDINGS", $"{found.FindingCount}", "human-verified only");
                     Card(r.RelativeItem(), "HUMAN REVIEW", $"{cnt.DetectionsResolved} / {cnt.Detections}", $"{cnt.OpenDisputes} open dispute(s) · {cnt.DetectionsUnsure} UNSURE");
                 });
 
@@ -191,8 +229,8 @@ internal static class InspectionPdf
                     (string, int)[] right =
                     [
                         ("Videos still being split into frames", cnt.VideosExtracting), ("Videos that could not be split", cnt.VideosExtractionFailed),
-                        ("AI findings", cnt.Detections), ("Human-reviewed (definite verdict)", cnt.DetectionsResolved), ("Not reviewed", cnt.DetectionsNotReviewed),
-                        ("UNSURE", cnt.DetectionsUnsure), ("Open disputes", cnt.OpenDisputes), ("MOCK findings", cnt.MockDetections), ("REAL findings", cnt.RealDetections),
+                        ("AI boxes (not findings)", cnt.Detections), ("Human-reviewed (definite verdict)", cnt.DetectionsResolved), ("Not reviewed", cnt.DetectionsNotReviewed),
+                        ("UNSURE", cnt.DetectionsUnsure), ("Open disputes", cnt.OpenDisputes), ("MOCK AI boxes", cnt.MockDetections), ("REAL AI boxes", cnt.RealDetections),
                         ("No AI box: decided by a human", cnt.SourcesWithoutBoxes - cnt.NoBoxNotReviewed - cnt.NoBoxUnresolved), ("No AI box: potential risk missed by AI", cnt.NoBoxMissedRisk),
                     ];
                     for (var i = 0; i < left.Length; i++)
@@ -215,8 +253,27 @@ internal static class InspectionPdf
                 if (UsesLocalScript(s))
                     col.Item().Background(DraftBg).Padding(7).Text("Some text in this report uses Sinhala or Tamil script, which this report version cannot display; those characters may appear blank or as placeholder boxes. See the mission in AeroGuard for the original text.").FontColor(DraftFg);
                 col.Item().Text("AI marks possible mosquito breeding-risk environments for human checking. A finding is NOT a laboratory-confirmed breeding site, " +
-                                "and drone GPS is the camera position, not the location of the target. 'No AI box' is not a certification of no risk.").Italic().FontColor(Muted);
+                                "and drone GPS is the camera position, not the location of the target. 'No AI box' is not a certification of no risk. " +
+                                "Actual flight coverage is not recorded (no GPS evidence of the target).").Italic().FontColor(Muted);
 
+                // R5 / S7 main body: human-verified findings first. False positives never appear here. Empty sections share one line.
+                var empty = new List<string>();
+                FindingTable(col, "Human-accepted findings", "AI boxes whose effective human verdict is Correct (reviewers agree, or an SPHI resolved a dispute).",
+                    found.Accepted, x => x.D!.Dispute == ReviewDisputeState.Resolved ? "Correct (SPHI resolution)" : $"Correct ({x.D.Reviews.Count} reviewer(s))", empty);
+                FindingTable(col, "Corrected-class findings", "Reviewers confirmed a potential risk but not the AI class. A structured corrected class is not recorded in this version (R4b); the reviewers' notes are shown.",
+                    found.Corrected, x => "Wrong class" + Notes(x.D!.Reviews.Where(r => r.Verdict == DetectionVerdict.WrongClass).Select(r => r.Comment)), empty);
+                FindingTable(col, "Human-verified missed-by-AI risks", "Images/frames without an AI box where the reviewers agree that a potential risk is visible. Human-marked, not AI.",
+                    found.Missed, x => "Missed by AI" + Notes(x.Src.Decisions.Where(r => r.Verdict == SourceVerdict.Incorrect).Select(r => r.Comment)), empty);
+                if (s.Kind != ReportKind.Final)   // FINAL is refused while any item is unresolved (ReportReadiness), so this list can only exist in a DRAFT
+                    FindingTable(col, "Unresolved (DRAFT only; cannot reach FINAL)", "Not reviewed, UNSURE, disputed, or reviewers disagree. These are not findings yet.",
+                        found.Unresolved, x => x.D is { } d ? Outcome(d) : x.Src.Decisions.Count == 0 ? "No decision yet (no AI box)" : "UNSURE or reviewers disagree (no AI box)", empty);
+
+                if (found.FalsePositives.Count == 0) empty.Add("Quality appendix (AI false positives, not findings)");
+                if (empty.Count > 0 && sources.Count > 0)   // nothing analysed yet: the readiness block already says so
+                    col.Item().Text(t => { t.Span("No items in: ").Bold().FontColor(Dark); t.Span(string.Join("; ", empty) + ".").FontColor(Muted); });
+
+                if (sources.Count > 0)
+                    col.Item().Element(Section).Text("Evidence and review summary by flight").Bold().FontSize(11).FontColor(Dark);
                 foreach (var f in s.Flights)
                 {
                     var ev = f.Evidence;
@@ -237,7 +294,7 @@ internal static class InspectionPdf
                     if (ev.VideosExtractionFailed > 0)
                         col.Item().Text($"{ev.VideosExtractionFailed} video(s) could not be split into frames and were not analysed.").FontSize(8.5f).FontColor(Muted);
 
-                    // C-04 4.1: a potential risk a reviewer found on a no-box image/frame is evidence, printed in full (never only counted).
+                    // C-04 4.1: every reviewer report of a potential risk on a no-box image/frame stays printed in full (agreed ones are also in the main body).
                     var missed = ev.Sources.Where(x => x.NoBox && x.Decisions.Any(r => r.Verdict == SourceVerdict.Incorrect)).ToList();
                     if (missed.Count > 0)
                     {
@@ -257,14 +314,26 @@ internal static class InspectionPdf
                         Evidence(col, f.Code, src, readStored);
                 }
 
+                var appendixEmpty = new List<string>();
+                FindingTable(col, "Quality appendix: AI false positives rejected by reviewers (not findings)", "Kept for model-quality review only. These are NOT findings and are not counted as findings anywhere in this report.",
+                    found.FalsePositives, x => "False positive" + Notes(x.D!.Reviews.Where(r => r.Verdict == DetectionVerdict.FalsePositive).Select(r => r.Comment)), appendixEmpty);
+
+
                 col.Item().Element(Section).Text("Provenance").Bold().FontSize(11).FontColor(Dark);
                 col.Item().Text("Every AI result is labelled with its origin. MOCK is synthetic output of a test engine, never AI inference, and is never presented as REAL. " +
                                 "Reviews or re-analysis after this point create a new report version; this version is never edited.").FontColor(Muted);
                 var models = sources.Where(x => x.Provenance is not null)
-                    .Select(x => $"{Origin(x.Provenance)} · {Model(x)}")
+                    .Select(x => $"{Origin(x.Provenance)} · {Model(x)}" + (x.ClassMapSha256 is { Length: 64 } m ? $" · class map SHA-256 {m}" : ""))
                     .Distinct().Order(StringComparer.Ordinal).ToList();
                 if (models.Count > 0)
                     col.Item().Text("Models in this report: " + string.Join("; ", models)).FontSize(8.5f).FontColor(Muted);
+
+                var files = sources.Where(x => x.FileSha256 is not null).Select(x => $"{Label(x)}: {x.FileSha256}").Distinct().ToList();
+                if (files.Count > 0)
+                {
+                    col.Item().PaddingTop(4).Text($"Evidence file SHA-256 ({files.Count}; image or extracted frame as stored)").Bold().FontSize(9);
+                    foreach (var x in files) col.Item().Text(x).FontSize(7f).FontColor(Muted);
+                }
 
                 if (appendix.Count > 0)
                 {
@@ -411,7 +480,33 @@ internal static class InspectionPdf
         });
     }
 
-    private static string Outcome(EvidenceDetection d) => d.Dispute switch
+    /// <summary>R5 table: one row per item of a findings section (flight, image/frame, box number as in the evidence pairs).</summary>
+    private static void FindingTable(ColumnDescriptor col, string title, string note, IReadOnlyList<ReportItem> items, Func<ReportItem, string> outcome, List<string>? empty = null)
+    {
+        if (items.Count == 0) { empty?.Add(title); return; }
+        col.Item().Element(Section).Text($"{title} ({items.Count})").Bold().FontSize(11).FontColor(Dark);
+        col.Item().Text(note).FontSize(8.5f).FontColor(Muted);
+        col.Item().Table(t =>
+        {
+            t.ColumnsDefinition(c => { c.RelativeColumn(1.1f); c.RelativeColumn(1.6f); c.ConstantColumn(22); c.RelativeColumn(1.2f); c.ConstantColumn(30); c.ConstantColumn(34); c.RelativeColumn(2.6f); });
+            t.Header(h => { foreach (var x in new[] { "Flight", "Image/frame", "Box", "AI class", "Conf.", "Origin", "Human outcome" }) h.Cell().Background(Soft).Padding(2).Text(x).Bold().FontSize(7.5f); });
+            foreach (var x in items)
+            {
+                void Cell(string v) => t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(v).FontSize(8);
+                Cell(x.Flight); Cell(Label(x.Src)); Cell(x.D is null ? "-" : $"{x.No}");
+                Cell(x.D is null ? "(no AI box)" : ClassLabel(x.D.ClassName));
+                Cell(x.D is null ? "-" : x.D.Confidence.ToString("0.00", CultureInfo.InvariantCulture));
+                Cell(Origin(x.D?.Provenance ?? x.Src.Provenance)); Cell(outcome(x));
+            }
+        });
+    }
+
+    private static string Notes(IEnumerable<string?> comments) =>
+        string.Join("; ", comments.Where(c => !string.IsNullOrWhiteSpace(c))) is { Length: > 0 } n ? $": {n}" : "";
+
+    private static string Outcome(EvidenceDetection d) => d.Effective == DetectionVerdict.FalsePositive ? $"{OutcomeRaw(d)} (not a finding)" : OutcomeRaw(d);
+
+    private static string OutcomeRaw(EvidenceDetection d) => d.Dispute switch
     {
         ReviewDisputeState.Open => "DISPUTED (open)",
         ReviewDisputeState.Resolved => $"{ReviewRules.Wire(d.ResolvedVerdict!.Value)} (SPHI resolution)",

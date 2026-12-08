@@ -128,7 +128,13 @@ public class InspectionPdfRenderTests
         Assert.Contains(s.Blockers, b => b.Code == "AI_FAILED");   // C-04 4.2
         Assert.Contains(s.Disclosures, d => d.Code == "NO_BOXES");
         Assert.False(s.ContainsMock);
-        Assert.InRange(Render("02-draft-with-evidence", s).Pages, 2, 6);
+        // R5: unreviewed, UNSURE, disputed and undecided no-box items are Unresolved (DRAFT only), never findings.
+        var r5 = ReportFindings.From(s.Flights);
+        Assert.Single(r5.Accepted);
+        Assert.Equal(4, r5.Unresolved.Count);   // 0.41 not reviewed, UNSURE, open dispute, roof-gutter (no-box, no decision)
+        Assert.Contains(r5.Unresolved, x => x.D is null && x.Src.Name == "roof-gutter.png");
+        Assert.Empty(r5.FalsePositives);
+        Assert.InRange(Render("02-draft-with-evidence", s).Pages, 2, 7);
     }
 
     [Fact]
@@ -150,7 +156,39 @@ public class InspectionPdfRenderTests
         var s = Snapshot("FINAL (REAL-labelled fixture, not model inference)", ReportKind.Final, [f]);
         Assert.Empty(s.Blockers);
         Assert.Contains(s.Disclosures, d => d.Code == "MISSED_RISK");   // C-04 4.2: a failed source would now block FINAL, so this fixture has none
-        Assert.InRange(Render("03-final", s).Pages, 1, 4);
+        // R5 / S7: accepted = agreed Correct + SPHI-resolved Correct; the false positive is only in the quality appendix.
+        var r5 = ReportFindings.From(s.Flights);
+        Assert.Equal([1, 3], r5.Accepted.Select(x => x.No));
+        Assert.Equal([2], r5.FalsePositives.Select(x => x.No));
+        Assert.Equal(["roadside.png"], r5.Missed.Select(x => x.Src.Name));
+        Assert.Empty(r5.Corrected); Assert.Empty(r5.Unresolved);
+        Assert.Equal(3, r5.FindingCount);
+        Assert.InRange(Render("03-final", s).Pages, 1, 5);
+    }
+
+    [Fact]
+    public void R5_false_positives_never_count_as_findings_and_wrong_class_goes_to_corrected_class()
+    {
+        const InferenceProvenance R = InferenceProvenance.Real;
+        var f = Flight("AG-M-FIXTURE-F01", "Completed", 2,
+        [
+            Source("a.png", 640, 360, AnalysisAttemptState.Completed, R,
+                [Det(R, 10, 10, 80, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.WrongClass, "It is a tire (fixture)"), Rev("AG-FIXTURE-2", 1, DetectionVerdict.WrongClass)]),
+                 Det(R, 200, 10, 80, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.FalsePositive), Rev("AG-FIXTURE-2", 1, DetectionVerdict.FalsePositive)]),
+                 Det(R, 300, 10, 80, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.FalsePositive)], dispute: ReviewDisputeState.Resolved, resolved: DetectionVerdict.FalsePositive)]),
+            // Disagreeing no-box decisions are neither a missed risk nor a finding.
+            Source("b.png", 640, 360, AnalysisAttemptState.Completed, R,
+                decided: [new("AG-FIXTURE-1", 1, SourceVerdict.Incorrect, "maybe water (fixture)", At), new("AG-FIXTURE-2", 1, SourceVerdict.Correct, null, At)]),
+        ]);
+        var r5 = ReportFindings.From([f]);
+        Assert.Equal([1], r5.Corrected.Select(x => x.No));
+        Assert.Equal([2, 3], r5.FalsePositives.Select(x => x.No));
+        Assert.Empty(r5.Accepted); Assert.Empty(r5.Missed);
+        Assert.Equal(["b.png"], r5.Unresolved.Select(x => x.Src.Name));
+        Assert.Equal(1, r5.FindingCount);
+        var s = Snapshot("R5 sections (DRAFT, fixture)", ReportKind.Draft, [f]);
+        Assert.Contains(s.Blockers, b => b.Code == "NO_BOX_UNRESOLVED");   // the unchanged readiness rule still blocks FINAL
+        Assert.InRange(Render("09-r5-sections", s).Pages, 1, 4);
     }
 
     [Fact]
