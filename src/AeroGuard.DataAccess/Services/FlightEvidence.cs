@@ -23,7 +23,8 @@ internal sealed record EvidenceSource(
     AnalysisAttemptState? State, InferenceProvenance? Provenance, string? ModelName, string? ModelVersion, int? Width, int? Height,
     IReadOnlyList<EvidenceDetection> Detections, Guid? AttemptId = null, IReadOnlyList<EvidenceSourceReview>? SourceReviews = null,
     int BelowThreshold = 0, // D34: raw boxes of the current run below the test/demo review threshold (kept, not findings)
-    string? CheckpointSha256 = null)
+    string? CheckpointSha256 = null, string? ClassMapSha256 = null,
+    string? FileSha256 = null) // R5 provenance: SHA-256 (hex) of the stored image or extracted frame
 {
     /// <summary>C-04 4.1 target: the current run completed without any AI box.</summary>
     public bool NoBox => State == AnalysisAttemptState.Completed && Detections.Count == 0;
@@ -48,11 +49,11 @@ internal static class FlightEvidence
         double? reviewThreshold = null)
     {
         var media = await db.MediaAssets.AsNoTracking().Where(a => flightIds.Contains(a.FlightId))
-            .Select(a => new { a.Id, a.FlightId, a.Kind, a.OriginalFileName, a.StorageKey, a.ProcessingState }).ToListAsync(ct);
+            .Select(a => new { a.Id, a.FlightId, a.Kind, a.OriginalFileName, a.StorageKey, a.ProcessingState, a.Sha256 }).ToListAsync(ct);
         var frames = await (from fr in db.VideoFrames
                             join a in db.MediaAssets on fr.MediaAssetId equals a.Id
                             where flightIds.Contains(a.FlightId) && a.ProcessingState == MediaProcessingState.Completed
-                            select new { fr.Id, fr.MediaAssetId, fr.FrameIndex, fr.TimestampMs, fr.StorageKey }).AsNoTracking().ToListAsync(ct);
+                            select new { fr.Id, fr.MediaAssetId, fr.FrameIndex, fr.TimestampMs, fr.StorageKey, fr.Sha256 }).AsNoTracking().ToListAsync(ct);
 
         var jobs = db.AiJobs.Where(j => flightIds.Contains(j.FlightId));
         var items = await (from i in db.AiJobItems join j in jobs on i.JobId equals j.Id
@@ -63,7 +64,7 @@ internal static class FlightEvidence
         var latest = from a in db.AnalysisAttempts join j in jobs on a.JobId equals j.Id
                      where !db.AnalysisAttempts.Any(n => n.JobItemId == a.JobItemId && n.AttemptNumber > a.AttemptNumber)
                      select a;
-        var attempts = (await latest.Select(a => new { a.Id, a.JobItemId, a.State, a.Provenance, a.ModelName, a.ModelVersion, a.ImageWidth, a.ImageHeight, a.CheckpointSha256 })
+        var attempts = (await latest.Select(a => new { a.Id, a.JobItemId, a.State, a.Provenance, a.ModelName, a.ModelVersion, a.ImageWidth, a.ImageHeight, a.CheckpointSha256, a.ClassMapSha256 })
             .ToListAsync(ct)).ToDictionary(a => a.JobItemId);
 
         var detections = await (from d in db.Detections join a in latest on d.AttemptId equals a.Id
@@ -87,7 +88,7 @@ internal static class FlightEvidence
         var detectionsBy = detections.Where(d => reviewThreshold is not { } t || d.Confidence >= t).ToLookup(d => d.AttemptId);
         var belowBy = reviewThreshold is { } th ? detections.Where(d => d.Confidence < th).GroupBy(d => d.AttemptId).ToDictionary(g => g.Key, g => g.Count()) : [];
 
-        EvidenceSource Source(Guid mediaId, Guid? frameId, MediaKind kind, string name, long? ts, string key)
+        EvidenceSource Source(Guid mediaId, Guid? frameId, MediaKind kind, string name, long? ts, string key, byte[] sha)
         {
             var att = newestItem.TryGetValue(frameId ?? mediaId, out var itemId) ? attempts.GetValueOrDefault(itemId) : null;
             var boxes = att is null ? [] : detectionsBy[att.Id].OrderBy(d => d.LocalIndex).Select(d =>
@@ -101,7 +102,7 @@ internal static class FlightEvidence
                 att?.ImageWidth, att?.ImageHeight, boxes, att?.Id,
                 att is null ? [] : sourceReviewsBy[att.Id].OrderBy(r => r.CreatedAtUtc)
                     .Select(r => new EvidenceSourceReview(r.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc)).ToList(),
-                att is null ? 0 : belowBy.GetValueOrDefault(att.Id), att?.CheckpointSha256);
+                att is null ? 0 : belowBy.GetValueOrDefault(att.Id), att?.CheckpointSha256, att?.ClassMapSha256, Convert.ToHexStringLower(sha));
         }
 
         var framesBy = frames.ToLookup(f => f.MediaAssetId);
@@ -112,10 +113,10 @@ internal static class FlightEvidence
             foreach (var m in mine)
             {
                 if (m.Kind == MediaKind.Image)
-                    sources.Add(Source(m.Id, null, m.Kind, m.OriginalFileName, null, m.StorageKey));
+                    sources.Add(Source(m.Id, null, m.Kind, m.OriginalFileName, null, m.StorageKey, m.Sha256));
                 else
                     sources.AddRange(framesBy[m.Id].OrderBy(f => f.FrameIndex)
-                        .Select(f => Source(m.Id, f.Id, m.Kind, m.OriginalFileName, f.TimestampMs, f.StorageKey)));
+                        .Select(f => Source(m.Id, f.Id, m.Kind, m.OriginalFileName, f.TimestampMs, f.StorageKey, f.Sha256)));
             }
             var notReady = mine.Count(m => m.Kind == MediaKind.Video && m.ProcessingState != MediaProcessingState.Completed);
             var failed = mine.Count(m => m.Kind == MediaKind.Video && m.ProcessingState is MediaProcessingState.Failed or MediaProcessingState.Blocked);
