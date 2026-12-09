@@ -147,20 +147,18 @@ public class AccountRecoveryService(
             ? await db.Users.SingleOrDefaultAsync(u => u.PublicUid == publicUid!.Trim(), ct)
             : null;
         // The purpose names the address, so a link stops working if the address changes afterwards.
-        if (user is null || user.AccountStatus != AccountStatus.Active || string.IsNullOrWhiteSpace(user.Email)
+        // F7 (Abi, 9 Dec): single use, so a link is refused once its address is verified.
+        if (user is null || user.AccountStatus != AccountStatus.Active || string.IsNullOrWhiteSpace(user.Email) || user.EmailConfirmed
             || !await users.VerifyUserTokenAsync(user, TokenOptions.DefaultProvider, VerifyPurpose(user), token))
         {
             await RecordAsync(user?.Id, "EMAIL_VERIFICATION_FAILED", null, ct);
             return ServiceResult.Fail(ServiceError.Validation, InvalidLink);
         }
-        if (!user.EmailConfirmed)
-        {
-            user.EmailConfirmed = true;
-            var updated = await users.UpdateAsync(user);
-            if (!updated.Succeeded)
-                return ServiceResult.Fail(ServiceError.Validation, InvalidLink);
-            await RecordAsync(user.Id, "EMAIL_VERIFIED", null, ct);
-        }
+        user.EmailConfirmed = true;
+        var updated = await users.UpdateAsync(user);
+        if (!updated.Succeeded)
+            return ServiceResult.Fail(ServiceError.Validation, InvalidLink);
+        await RecordAsync(user.Id, "EMAIL_VERIFIED", null, ct);
         return ServiceResult.Ok();
     }
 
