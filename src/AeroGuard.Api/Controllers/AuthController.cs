@@ -13,6 +13,7 @@ public record ChangePasswordRequest(string? CurrentPassword, string? NewPassword
 public record ForgotPasswordRequest(string? Identifier);
 public record ResetPasswordRequest(string? PublicUid, string? Token, string? NewPassword);
 public record ConfirmEmailRequest(string? PublicUid, string? Token);
+public record CorrectEmailRequest(string? CurrentPassword, string? Email);
 public record AuthResponse(string AccessToken, DateTime AccessTokenExpiresAtUtc, string TokenType, UserProfile User);
 
 [ApiController]
@@ -125,6 +126,16 @@ public class AuthController(IAuthService auth, IAccountRecoveryService recovery,
         NoStore();
         var result = await recovery.SendEmailVerificationAsync(User.GetUserId(), ct);
         return result.Succeeded ? Accepted() : ApiProblems.From(result.Error, result.Detail);
+    }
+
+    /// <summary>F-plan #8: correct the signed-in user's own still-unverified address (current password required).</summary>
+    [HttpPost("email")]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    public async Task<IActionResult> CorrectPendingEmail(CorrectEmailRequest request, CancellationToken ct)
+    {
+        NoStore();
+        var result = await auth.CorrectPendingEmailAsync(User.GetUserId(), request.CurrentPassword ?? "", request.Email ?? "", ct);
+        return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result.Error, result.Detail);
     }
 
     [HttpPost("email/confirm")]
