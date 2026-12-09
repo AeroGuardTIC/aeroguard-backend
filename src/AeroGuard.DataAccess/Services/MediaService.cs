@@ -312,7 +312,14 @@ public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, 
         var reason = c.Reason?.Trim();
         if (reason is null || reason.Length is < LocationRules.MinOverrideReason or > LocationRules.MaxOverrideReason || reason.Any(char.IsControl))
             return Fail<DuplicateRemovalDto>(ServiceError.Validation, "reason must be 3 to 500 characters.");
-        if (mission.State != MissionState.Active || !UploadableFlightStates.Contains(flight.State))
+        // The same locks, in the same order, as report generation (mission counter row) and AI job creation (flight row):
+        // a job or report committed first is seen by the checks below, and one started later waits and then no longer sees the upload.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlAsync($"UPDATE dbo.MissionFlightCounters SET LastFlightNo = LastFlightNo WHERE MissionId = {mission.Id}", ct);
+        await db.Database.ExecuteSqlAsync($"SELECT Id FROM dbo.Flights WITH (UPDLOCK, HOLDLOCK) WHERE Id = {flight.Id}", ct);
+        var states = await (from f in db.Flights join m in db.Missions on f.MissionId equals m.Id where f.Id == flight.Id
+                            select new { Mission = m.State, Flight = f.State }).AsNoTracking().SingleAsync(ct);
+        if (states.Mission != MissionState.Active || !UploadableFlightStates.Contains(states.Flight))
             return Fail<DuplicateRemovalDto>(ServiceError.InvalidState,
                 "Evidence can be removed only while the mission is Active and the flight is not yet Reviewed or Completed.");
         // Any AI job (and so any detection, review, source review or dispute) on this upload or its frames blocks removal.
@@ -325,7 +332,6 @@ public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, 
             return Fail<DuplicateRemovalDto>(ServiceError.InvalidState,
                 "A report was generated after this upload and may include it. It cannot be removed.");
 
-        // shortcut: no mission lock against an AI job created between the check above and this commit; add LockMissionChildren if that race is seen.
         var now = clock.GetUtcNow().UtcDateTime;
         asset.RemovedAtUtc = now;
         asset.RemovedByUserId = actor.Id;
@@ -339,6 +345,7 @@ public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, 
         try
         {
             await db.SaveChangesAsync(ct); // RowVersion: a concurrent change wins and this request reports a conflict
+            await tx.CommitAsync(ct);
         }
         catch (DbUpdateConcurrencyException)
         {

@@ -56,6 +56,10 @@ END");
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // Rolling back would drop the removal record and make removed uploads (whose files are gone) visible again.
+            // Refused once any removal exists: restore the pre-#14 database AND media backups instead (R9 rollback procedure).
+            migrationBuilder.Sql(@"IF EXISTS (SELECT 1 FROM dbo.MediaAssets WHERE RemovedAtUtc IS NOT NULL)
+    THROW 51009, 'Rollback of migration #14 refused: removed duplicates exist. Restore the database and media backups instead.', 1;");
             migrationBuilder.Sql("DROP TRIGGER IF EXISTS dbo.TR_MediaAssets_RemovalFinal;");
 
             migrationBuilder.DropColumn(
