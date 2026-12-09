@@ -6,6 +6,7 @@ using AeroGuard.DataAccess;
 using AeroGuard.DataAccess.Seeding;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -30,6 +31,7 @@ if (string.IsNullOrWhiteSpace(mediaRoot) || !Path.IsPathFullyQualified(mediaRoot
 builder.Services.AddDataAccess(builder.Configuration);
 builder.Services.AddHostedService<AeroGuard.Api.Workers.FrameExtractionWorker>();
 builder.Services.AddHostedService<AeroGuard.Api.Workers.AnalysisWorker>();
+builder.Services.AddHostedService<AeroGuard.Api.Workers.EmailDispatchWorker>();
 
 // ---- Authentication: short-lived JWT access token + per-request session check (D48) ----
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.Section));
@@ -40,6 +42,11 @@ builder.Services.AddSingleton<ITokenIssuer, JwtTokenIssuer>();
 // location before running more than one API instance, or tokens issued by one instance fail on another.
 builder.Services.AddDataProtection();
 builder.Services.AddSingleton<PlaybackTokens>();
+// AUTH-SMTP reset and e-mail verification tokens: Data Protection tokens bound to the security stamp, never stored.
+new IdentityBuilder(typeof(AeroGuard.DataAccess.Identity.ApplicationUser), typeof(IdentityRole<Guid>), builder.Services)
+    .AddDefaultTokenProviders();
+builder.Services.Configure<DataProtectionTokenProviderOptions>(o => o.TokenLifespan = TimeSpan.FromMinutes(
+    Math.Clamp(builder.Configuration.GetValue($"{EmailOptions.Section}:TokenLifetimeMinutes", 30), 5, 60)));
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)

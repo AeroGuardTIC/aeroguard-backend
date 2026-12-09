@@ -10,11 +10,14 @@ namespace AeroGuard.Api.Controllers;
 public record LoginRequest(string? Identifier, string? Password);
 public record FirstLoginRequest(string? Identifier, string? TemporaryPassword, string? NewPassword);
 public record ChangePasswordRequest(string? CurrentPassword, string? NewPassword, string? Email);
+public record ForgotPasswordRequest(string? Identifier);
+public record ResetPasswordRequest(string? PublicUid, string? Token, string? NewPassword);
+public record ConfirmEmailRequest(string? PublicUid, string? Token);
 public record AuthResponse(string AccessToken, DateTime AccessTokenExpiresAtUtc, string TokenType, UserProfile User);
 
 [ApiController]
 [Route("api/v1/auth")]
-public class AuthController(IAuthService auth) : ControllerBase
+public class AuthController(IAuthService auth, IAccountRecoveryService recovery, Microsoft.Extensions.Options.IOptions<EmailOptions> email) : ControllerBase
 {
     [HttpPost("login")]
     [AllowAnonymous]
@@ -85,6 +88,53 @@ public class AuthController(IAuthService auth) : ControllerBase
         NoStore();
         var result = await auth.ChangeOwnPasswordAsync(User.GetUserId(), request.CurrentPassword ?? "", request.NewPassword ?? "", ct);
         return Issue(result);
+    }
+
+    /// <summary>Whether e-mail recovery is switched on (server configuration only, never account data).</summary>
+    [HttpGet("recovery")]
+    [AllowAnonymous]
+    public IActionResult RecoveryAvailability() =>
+        Ok(new { emailRecovery = email.Value.Mode == EmailOptions.ModeSmtp && email.Value.Validate() is null });
+
+    /// <summary>AUTH-SMTP: always 202 with the same body, whether or not the account exists or is eligible.</summary>
+    [HttpPost("password-reset/request")]
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    public async Task<IActionResult> RequestPasswordReset(ForgotPasswordRequest request, CancellationToken ct)
+    {
+        NoStore();
+        await recovery.RequestPasswordResetAsync(request.Identifier ?? "", ct);
+        return Accepted(new { message = "If this account can be recovered by e-mail, a reset link has been sent to its verified address." });
+    }
+
+    [HttpPost("password-reset/confirm")]
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    public async Task<IActionResult> ResetPassword(ResetPasswordRequest request, CancellationToken ct)
+    {
+        NoStore();
+        var result = await recovery.ResetPasswordAsync(request.PublicUid ?? "", request.Token ?? "", request.NewPassword ?? "", ct);
+        return result.Succeeded ? NoContent() : ApiProblems.From(result.Error, result.Detail);
+    }
+
+    /// <summary>Sends a verification link to the signed-in user's own (unverified) address.</summary>
+    [HttpPost("email/verification")]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    public async Task<IActionResult> SendEmailVerification(CancellationToken ct)
+    {
+        NoStore();
+        var result = await recovery.SendEmailVerificationAsync(User.GetUserId(), ct);
+        return result.Succeeded ? Accepted() : ApiProblems.From(result.Error, result.Detail);
+    }
+
+    [HttpPost("email/confirm")]
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    public async Task<IActionResult> ConfirmEmail(ConfirmEmailRequest request, CancellationToken ct)
+    {
+        NoStore();
+        var result = await recovery.ConfirmEmailAsync(request.PublicUid ?? "", request.Token ?? "", ct);
+        return result.Succeeded ? NoContent() : ApiProblems.From(result.Error, result.Detail);
     }
 
     [HttpGet("me")]

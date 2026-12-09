@@ -57,6 +57,15 @@ public static class DependencyInjection
             .AddEntityFrameworkStores<AeroGuardDbContext>()
             .AddPasswordValidator<BlocklistPasswordValidator>();
 
+        // AUTH-SMTP: fails closed at startup on an unusable e-mail configuration; Mode defaults to Disabled.
+        services.AddOptions<EmailOptions>().Bind(config.GetSection(EmailOptions.Section))
+            .Validate(o => o.Validate() is null, "Email configuration is invalid (see EmailOptions.Validate).")
+            .ValidateOnStart();
+        services.AddSingleton<EmailOutbox>();
+        services.AddSingleton<IEmailOutbox>(sp => sp.GetRequiredService<EmailOutbox>());
+        services.TryAddSingleton<IEmailSender, SmtpEmailSender>();
+        services.AddScoped<IAccountRecoveryService, AccountRecoveryService>();
+
         services.TryAddSingleton(TimeProvider.System);
         services.Configure<AuthOptions>(config.GetSection(AuthOptions.Section));
         services.AddScoped<AuthService>();
