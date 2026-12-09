@@ -443,7 +443,7 @@ internal static class InspectionPdf
             c.Spacing(3);
             c.Item().Row(r =>
             {
-                r.AutoItem().Text($"{Label(src)} · flight {flight}").Bold();
+                r.RelativeItem(3).Text($"{Label(src)} · flight {flight}").Bold();
                 r.AutoItem().PaddingLeft(6).Background(badgeBg).Border(0.75f).BorderColor(badgeFg).PaddingHorizontal(4).Text(origin).Bold().FontSize(7.5f).FontColor(badgeFg);
                 r.RelativeItem().PaddingLeft(6).Text($"model {Model(src)}").FontSize(8.5f).FontColor(Muted);
             });

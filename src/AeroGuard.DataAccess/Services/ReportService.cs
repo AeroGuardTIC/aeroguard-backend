@@ -222,14 +222,19 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
             policy = "report-v1-2026-11-21", template = InspectionPdf.TemplateId, counts = c, blockers, disclosures,
             flights = flights.Select(f => new
             {
-                f.Code, f.State,
+                f.Code, f.State, f.MediaCount,
                 sources = f.Evidence.Sources.Select(s => new
                 {
-                    s.MediaId, s.FrameId, s.TimestampMs, state = s.State?.ToString(), provenance = s.Provenance?.ToString(),
+                    s.MediaId, s.FrameId, s.TimestampMs, s.Name, s.FileSha256, s.AttemptId,
+                    s.ModelName, s.ModelVersion, s.CheckpointSha256, s.ClassMapSha256,
+                    state = s.State?.ToString(), provenance = s.Provenance?.ToString(),
+                    sourceEffective = s.SourceEffective?.ToString(),
+                    sourceReviews = s.Decisions.Select(r => new { r.ReviewerUid, r.VersionNo, verdict = r.Verdict.ToString(), r.Comment, r.AtUtc }),
                     detections = s.Detections.Select(d => new
                     {
                         d.Id, d.ClassName, d.Confidence, effective = d.Effective?.ToString(), dispute = d.Dispute?.ToString(),
-                        reviews = d.Reviews.Select(r => new { r.ReviewerUid, r.VersionNo, verdict = r.Verdict.ToString() }),
+                        d.ResolvedCorrectedClassName,
+                        reviews = d.Reviews.Select(r => new { r.ReviewerUid, r.VersionNo, verdict = r.Verdict.ToString(), r.CorrectedClassName, r.Comment, r.AtUtc }),
                     }),
                 }),
             }),
