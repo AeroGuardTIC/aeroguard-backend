@@ -213,6 +213,41 @@ public class AccountRecoveryTests(RecoveryApiFactory factory) : IClassFixture<Re
     }
 
     [Fact]
+    public async Task Unverified_address_is_corrected_with_the_current_password_and_old_links_die()
+    {
+        var typo = Gmail();
+        var user = await factory.CreateUserAsync(RoleKeys.Phi, typo, emailConfirmed: false);
+        var taken = Gmail();
+        await factory.CreateUserAsync(RoleKeys.Phi, taken, emailConfirmed: true);
+        var client = factory.NewClient();
+        var (_, session) = await Session.LoginAsync(client, user.PublicUid, user.Password);
+        Task<HttpResponseMessage> Correct(string password, string address) =>
+            client.SendAsync(session!.Request(HttpMethod.Post, "/api/v1/auth/email", new { currentPassword = password, email = address }));
+
+        await client.SendAsync(session!.Request(HttpMethod.Post, "/api/v1/auth/email/verification"));
+        var (uid, oldToken) = ParseLink(await factory.Mail.WaitForAsync(typo, "Verify"), "verify-email");
+
+        var fixedAddress = Gmail();
+        Assert.Equal(HttpStatusCode.BadRequest, (await Correct("Wrong-Password-123x", fixedAddress)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Correct(user.Password, "someone@example.com")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Correct(user.Password, taken)).StatusCode);
+
+        var ok = await Correct(user.Password, fixedAddress);
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        Assert.Contains(fixedAddress, await ok.Content.ReadAsStringAsync());
+
+        // The link sent to the mistyped address no longer verifies anything.
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/v1/auth/email/confirm", new { publicUid = uid, token = oldToken })).StatusCode);
+
+        await client.SendAsync(session.Request(HttpMethod.Post, "/api/v1/auth/email/verification"));
+        var (_, token) = ParseLink(await factory.Mail.WaitForAsync(fixedAddress, "Verify"), "verify-email");
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync("/api/v1/auth/email/confirm", new { publicUid = uid, token })).StatusCode);
+
+        // Once verified, the address cannot be changed on this path (needs pending-address storage, M-FP).
+        Assert.Equal(HttpStatusCode.Conflict, (await Correct(user.Password, Gmail())).StatusCode);
+    }
+
+    [Fact]
     public async Task Availability_reports_off_while_smtp_is_disabled()
     {
         var body = await factory.NewClient().GetStringAsync("/api/v1/auth/recovery");
@@ -224,6 +259,8 @@ public class AccountRecoveryTests(RecoveryApiFactory factory) : IClassFixture<Re
     {
         var response = await factory.NewClient().PostAsync("/api/v1/auth/email/verification", null);
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var correct = await factory.NewClient().PostAsJsonAsync("/api/v1/auth/email", new { currentPassword = "x", email = Gmail() });
+        Assert.Equal(HttpStatusCode.Unauthorized, correct.StatusCode);
     }
 }
 

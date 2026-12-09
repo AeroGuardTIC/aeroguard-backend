@@ -317,6 +317,44 @@ public class AuthService(
         return await OpenSessionAsync(user, roleKey, "PASSWORD_CHANGED", "PASSWORD_CHANGED", ct);
     }
 
+    public async Task<ServiceResult<UserProfile>> CorrectPendingEmailAsync(Guid userId, string currentPassword, string gmail, CancellationToken ct = default)
+    {
+        var ruleError = GmailRules.Validate(gmail);
+        if (ruleError is not null)
+            return ServiceResult<UserProfile>.Fail(ServiceError.Validation, ruleError);
+        gmail = gmail.Trim();
+
+        var user = await users.FindByIdAsync(userId.ToString());
+        if (user is null || user.AccountStatus != AccountStatus.Active || await users.IsLockedOutAsync(user))
+            return ServiceResult<UserProfile>.Fail(ServiceError.AuthenticationRequired);
+        if (user.MustChangePassword)
+            return ServiceResult<UserProfile>.Fail(ServiceError.InvalidState, "A temporary password is pending: use the password-change popup.");
+        if (user.EmailConfirmed)
+            return ServiceResult<UserProfile>.Fail(ServiceError.InvalidState, "A verified e-mail address cannot be changed here. Contact your administrator.");
+
+        if (!await users.CheckPasswordAsync(user, currentPassword))
+        {
+            await users.AccessFailedAsync(user); // counts toward the D55 lockout like a failed sign-in
+            await RecordAsync(user.Id, "EMAIL_CHANGE_FAILED", null, "current password incorrect", ct);
+            return ServiceResult<UserProfile>.Fail(ServiceError.Validation, "The current password is incorrect.");
+        }
+        var owner = await users.FindByEmailAsync(gmail);
+        if (owner is not null && owner.Id != user.Id)
+            return ServiceResult<UserProfile>.Fail(ServiceError.Conflict, "This Gmail address is already used by another account.");
+
+        // NormalizedEmail is part of the verification-token purpose, so links sent to the old address stop working.
+        user.Email = gmail;
+        user.NormalizedEmail = users.NormalizeEmail(gmail);
+        user.EmailConfirmed = false;
+        var updated = await users.UpdateAsync(user);
+        if (!updated.Succeeded)
+            return ServiceResult<UserProfile>.Fail(ServiceError.Conflict, "The address could not be saved. Try again.");
+        await users.ResetAccessFailedCountAsync(user);
+        await RecordAsync(user.Id, "EMAIL_CHANGED", null, "unverified address corrected by the account", ct); // no addresses in the audit
+        var roleKey = await GetRoleKeyAsync(user) ?? string.Empty;
+        return ServiceResult<UserProfile>.Ok(ToProfile(user, roleKey));
+    }
+
     public async Task<ServiceResult<UserProfile>> GetProfileAsync(Guid userId, CancellationToken ct = default)
     {
         var user = await users.FindByIdAsync(userId.ToString());
