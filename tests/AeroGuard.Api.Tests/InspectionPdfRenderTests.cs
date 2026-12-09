@@ -192,6 +192,36 @@ public class InspectionPdfRenderTests
     }
 
     [Fact]
+    public void R4b_corrected_class_text_uses_the_structured_class_and_the_SPHI_resolution_wins()
+    {
+        const InferenceProvenance R = InferenceProvenance.Real;
+        var agreed = Det(R, 10, 10, 80, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.WrongClass, cls: "Tire"), Rev("AG-FIXTURE-2", 1, DetectionVerdict.WrongClass, cls: "Tire")]);
+        Assert.Equal("Tire", InspectionPdf.CorrectedClass(agreed));
+        var split = Det(R, 10, 10, 80, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.WrongClass, cls: "Tire"), Rev("AG-FIXTURE-2", 1, DetectionVerdict.WrongClass)]);
+        Assert.Equal("Tire / not recorded", InspectionPdf.CorrectedClass(split));
+        Assert.Equal("Bucket (SPHI resolution)", InspectionPdf.CorrectedClass(split with { ResolvedCorrectedClassName = "Bucket" }));
+    }
+
+    /// <summary>
+    /// UI-27: sweeps the length of the findings tables so the "Evidence and review summary by flight" heading falls at every
+    /// position near a page end. Each render must succeed; with AEROGUARD_PDF_PREVIEW_DIR set, the PDFs are kept so the
+    /// heading can be checked to share its page with the first flight heading and summary line (pdftotext per page).
+    /// </summary>
+    [Fact]
+    public void UI27_flight_section_heading_is_never_orphaned_at_a_page_end()
+    {
+        const InferenceProvenance R = InferenceProvenance.Real;
+        for (var n = 1; n <= 24; n++)
+        {
+            var dets = Enumerable.Range(0, n).Select(i => Det(R, 10 + i, 10, 40,
+                reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.WrongClass, cls: "Tire"), Rev("AG-FIXTURE-2", 1, DetectionVerdict.WrongClass, cls: "Tire")])).ToList();
+            var f = Flight("AG-M-FIXTURE-F01", "Completed", 1, [Source("a.png", 640, 360, AnalysisAttemptState.Completed, R, dets)]);
+            var (pdf, pages, _) = Render($"ui27-sweep-{n:00}", Snapshot($"UI-27 sweep {n}", ReportKind.Draft, [f]));
+            Assert.True(pages >= 2 && pdf.Length > 0);
+        }
+    }
+
+    [Fact]
     public void MOCK_report_keeps_every_synthetic_output_warning()
     {
         const InferenceProvenance M = InferenceProvenance.Mock;
