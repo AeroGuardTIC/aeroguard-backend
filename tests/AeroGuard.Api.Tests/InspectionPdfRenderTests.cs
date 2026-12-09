@@ -45,8 +45,8 @@ public class InspectionPdfRenderTests
         IReadOnlyList<EvidenceReview>? reviews = null, ReviewDisputeState? dispute = null, DetectionVerdict? resolved = null) =>
         new(++_ids, cls, conf, x, y, x + size, y + size * 0.7, prov, reviews ?? [], dispute, resolved);
 
-    private static EvidenceReview Rev(string uid, int v, DetectionVerdict verdict, string? comment = null, int minutes = 0) =>
-        new(uid, v, verdict, comment, At.AddMinutes(minutes));
+    private static EvidenceReview Rev(string uid, int v, DetectionVerdict verdict, string? comment = null, int minutes = 0, string? cls = null) =>
+        new(uid, v, verdict, comment, At.AddMinutes(minutes), cls);
 
     private static ReportFlight Flight(string code, string state, int media, IReadOnlyList<EvidenceSource> sources, int videosNotReady = 0, int videosFailed = 0) =>
         new(code, state, media, new FlightEvidenceSet(Guid.NewGuid(), media, videosNotReady, videosFailed, sources));
@@ -173,7 +173,7 @@ public class InspectionPdfRenderTests
         var f = Flight("AG-M-FIXTURE-F01", "Completed", 2,
         [
             Source("a.png", 640, 360, AnalysisAttemptState.Completed, R,
-                [Det(R, 10, 10, 80, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.WrongClass, "It is a tire (fixture)"), Rev("AG-FIXTURE-2", 1, DetectionVerdict.WrongClass)]),
+                [Det(R, 10, 10, 80, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.WrongClass, "It is a tire (fixture)", cls: "Tire"), Rev("AG-FIXTURE-2", 1, DetectionVerdict.WrongClass, cls: "Tire")]),
                  Det(R, 200, 10, 80, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.FalsePositive), Rev("AG-FIXTURE-2", 1, DetectionVerdict.FalsePositive)]),
                  Det(R, 300, 10, 80, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.FalsePositive)], dispute: ReviewDisputeState.Resolved, resolved: DetectionVerdict.FalsePositive)]),
             // Disagreeing no-box decisions are neither a missed risk nor a finding.

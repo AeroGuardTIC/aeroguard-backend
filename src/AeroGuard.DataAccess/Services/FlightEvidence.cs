@@ -5,11 +5,11 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AeroGuard.DataAccess.Services;
 
-internal sealed record EvidenceReview(string ReviewerUid, int VersionNo, DetectionVerdict Verdict, string? Comment, DateTime AtUtc);
+internal sealed record EvidenceReview(string ReviewerUid, int VersionNo, DetectionVerdict Verdict, string? Comment, DateTime AtUtc, string? CorrectedClassName = null);
 
 internal sealed record EvidenceDetection(
     long Id, string ClassName, double Confidence, double XMin, double YMin, double XMax, double YMax, InferenceProvenance Provenance,
-    IReadOnlyList<EvidenceReview> Reviews, ReviewDisputeState? Dispute, DetectionVerdict? ResolvedVerdict)
+    IReadOnlyList<EvidenceReview> Reviews, ReviewDisputeState? Dispute, DetectionVerdict? ResolvedVerdict, string? ResolvedCorrectedClassName = null)
 {
     public DetectionVerdict? Effective => ReviewCoverage.Effective(Reviews.Select(r => r.Verdict).ToList(), Dispute, ResolvedVerdict);
 }
@@ -74,7 +74,7 @@ internal static class FlightEvidence
                              join a in latest on d.AttemptId equals a.Id
                              join u in db.Users on r.ReviewerUserId equals u.Id
                              where !db.DetectionReviews.Any(n => n.DetectionId == r.DetectionId && n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo)
-                             select new { r.DetectionId, u.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc }).ToListAsync(ct);
+                             select new { r.DetectionId, u.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc, r.CorrectedClassName }).ToListAsync(ct);
         var sourceReviews = await (from r in db.SourceReviews
                                    join a in latest on r.AttemptId equals a.Id
                                    join u in db.Users on r.ReviewerUserId equals u.Id
@@ -82,7 +82,7 @@ internal static class FlightEvidence
                                    select new { r.AttemptId, u.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc }).ToListAsync(ct);
         var sourceReviewsBy = sourceReviews.ToLookup(r => r.AttemptId);
         var disputes = await db.ReviewDisputes.Where(d => flightIds.Contains(d.FlightId))
-            .Select(d => new { d.DetectionId, d.State, d.EffectiveVerdict }).ToDictionaryAsync(d => d.DetectionId, ct);
+            .Select(d => new { d.DetectionId, d.State, d.EffectiveVerdict, d.EffectiveCorrectedClassName }).ToDictionaryAsync(d => d.DetectionId, ct);
 
         var reviewsBy = reviews.ToLookup(r => r.DetectionId);
         var detectionsBy = detections.Where(d => reviewThreshold is not { } t || d.Confidence >= t).ToLookup(d => d.AttemptId);
@@ -95,8 +95,8 @@ internal static class FlightEvidence
             {
                 var dispute = disputes.GetValueOrDefault(d.Id);
                 return new EvidenceDetection(d.Id, d.ClassName, d.Confidence, d.XMin, d.YMin, d.XMax, d.YMax, d.Provenance,
-                    reviewsBy[d.Id].OrderBy(r => r.CreatedAtUtc).Select(r => new EvidenceReview(r.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc)).ToList(),
-                    dispute?.State, dispute?.EffectiveVerdict);
+                    reviewsBy[d.Id].OrderBy(r => r.CreatedAtUtc).Select(r => new EvidenceReview(r.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc, r.CorrectedClassName)).ToList(),
+                    dispute?.State, dispute?.EffectiveVerdict, dispute?.EffectiveCorrectedClassName);
             }).ToList();
             return new EvidenceSource(mediaId, frameId, kind, name, ts, key, att?.State, att?.Provenance, att?.ModelName, att?.ModelVersion,
                 att?.ImageWidth, att?.ImageHeight, boxes, att?.Id,

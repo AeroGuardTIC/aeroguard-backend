@@ -260,8 +260,8 @@ internal static class InspectionPdf
                 var empty = new List<string>();
                 FindingTable(col, "Human-accepted findings", "AI boxes whose effective human verdict is Correct (reviewers agree, or an SPHI resolved a dispute).",
                     found.Accepted, x => x.D!.Dispute == ReviewDisputeState.Resolved ? "Correct (SPHI resolution)" : $"Correct ({x.D.Reviews.Count} reviewer(s))", empty);
-                FindingTable(col, "Corrected-class findings", "Reviewers confirmed a potential risk but not the AI class. A structured corrected class is not recorded in this version (R4b); the reviewers' notes are shown.",
-                    found.Corrected, x => "Wrong class" + Notes(x.D!.Reviews.Where(r => r.Verdict == DetectionVerdict.WrongClass).Select(r => r.Comment)), empty);
+                FindingTable(col, "Corrected-class findings", "Reviewers confirmed a potential risk but not the AI class. The corrected class is the structured class the reviewers (or a resolving SPHI) chose; older reviews without one show 'not recorded'.",
+                    found.Corrected, x => "Wrong class, corrected to " + CorrectedClass(x.D!) + Notes(x.D!.Reviews.Where(r => r.Verdict == DetectionVerdict.WrongClass).Select(r => r.Comment)), empty);
                 FindingTable(col, "Human-verified missed-by-AI risks", "Images/frames without an AI box where the reviewers agree that a potential risk is visible. Human-marked, not AI.",
                     found.Missed, x => "Missed by AI" + Notes(x.Src.Decisions.Where(r => r.Verdict == SourceVerdict.Incorrect).Select(r => r.Comment)), empty);
                 if (s.Kind != ReportKind.Final)   // FINAL is refused while any item is unresolved (ReportReadiness), so this list can only exist in a DRAFT
@@ -500,6 +500,11 @@ internal static class InspectionPdf
             }
         });
     }
+
+    /// <summary>R4b: the SPHI's resolved class wins; otherwise the reviewers' structured classes (never inferred from comments, I-7.7).</summary>
+    private static string CorrectedClass(EvidenceDetection d) =>
+        d.ResolvedCorrectedClassName is { } resolved ? $"{resolved} (SPHI resolution)"
+        : string.Join(" / ", d.Reviews.Where(r => r.Verdict == DetectionVerdict.WrongClass).Select(r => r.CorrectedClassName ?? "not recorded").Distinct());
 
     private static string Notes(IEnumerable<string?> comments) =>
         string.Join("; ", comments.Where(c => !string.IsNullOrWhiteSpace(c))) is { Length: > 0 } n ? $": {n}" : "";

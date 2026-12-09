@@ -490,6 +490,13 @@ namespace AeroGuard.DataAccess.Data.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<int?>("CorrectedClassId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("CorrectedClassName")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("datetime2");
 
@@ -517,6 +524,8 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.ToTable("DetectionReviews", t =>
                         {
                             t.HasTrigger("TR_DetectionReviews_AppendOnly");
+
+                            t.HasCheckConstraint("CK_DetectionReviews_CorrectedClass", "([Verdict] = N'WrongClass' OR [CorrectedClassId] IS NULL) AND ([CorrectedClassId] IS NULL AND [CorrectedClassName] IS NULL OR [CorrectedClassId] IS NOT NULL AND [CorrectedClassName] IS NOT NULL)");
 
                             t.HasCheckConstraint("CK_DetectionReviews_VersionNo", "[VersionNo] >= 1");
                         });
@@ -1151,6 +1160,13 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.Property<long>("DetectionId")
                         .HasColumnType("bigint");
 
+                    b.Property<int?>("EffectiveCorrectedClassId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("EffectiveCorrectedClassName")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<string>("EffectiveVerdict")
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
@@ -1197,6 +1213,8 @@ namespace AeroGuard.DataAccess.Data.Migrations
                             t.HasTrigger("TR_ReviewDisputes_Guard");
 
                             t.HasTrigger("TR_ReviewDisputes_NoDelete");
+
+                            t.HasCheckConstraint("CK_ReviewDisputes_EffectiveCorrectedClass", "([EffectiveVerdict] = N'WrongClass' OR [EffectiveCorrectedClassId] IS NULL) AND ([EffectiveCorrectedClassId] IS NULL AND [EffectiveCorrectedClassName] IS NULL OR [EffectiveCorrectedClassId] IS NOT NULL AND [EffectiveCorrectedClassName] IS NOT NULL)");
                         });
 
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
@@ -1221,6 +1239,13 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.Property<Guid>("DisputeId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int?>("EffectiveCorrectedClassId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("EffectiveCorrectedClassName")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<string>("EffectiveVerdict")
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
@@ -1241,6 +1266,8 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.ToTable("ReviewDisputeEvents", t =>
                         {
                             t.HasTrigger("TR_ReviewDisputeEvents_AppendOnly");
+
+                            t.HasCheckConstraint("CK_ReviewDisputeEvents_EffectiveCorrectedClass", "([EffectiveVerdict] = N'WrongClass' OR [EffectiveCorrectedClassId] IS NULL) AND ([EffectiveCorrectedClassId] IS NULL AND [EffectiveCorrectedClassName] IS NULL OR [EffectiveCorrectedClassId] IS NOT NULL AND [EffectiveCorrectedClassName] IS NOT NULL)");
                         });
 
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
