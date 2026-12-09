@@ -852,6 +852,80 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
+            modelBuilder.Entity("AeroGuard.Models.Entities.MissedRiskRecord", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<double?>("BoxXMax")
+                        .HasColumnType("float");
+
+                    b.Property<double?>("BoxXMin")
+                        .HasColumnType("float");
+
+                    b.Property<double?>("BoxYMax")
+                        .HasColumnType("float");
+
+                    b.Property<double?>("BoxYMin")
+                        .HasColumnType("float");
+
+                    b.Property<string>("Comment")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsWithdrawn")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid>("RecordKey")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ReviewerUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("RiskClass")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<int>("VersionNo")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AttemptId");
+
+                    b.HasIndex("ReviewerUserId");
+
+                    b.HasIndex("RecordKey", "VersionNo")
+                        .IsUnique();
+
+                    b.ToTable("MissedRiskRecords", t =>
+                        {
+                            t.HasTrigger("TR_MissedRiskRecords_AppendOnly");
+
+                            t.HasTrigger("TR_MissedRiskRecords_SameChain");
+
+                            t.HasCheckConstraint("CK_MissedRiskRecords_Box", "([BoxXMin] IS NULL AND [BoxYMin] IS NULL AND [BoxXMax] IS NULL AND [BoxYMax] IS NULL) OR ([BoxXMin] >= 0 AND [BoxYMin] >= 0 AND [BoxXMax] > [BoxXMin] AND [BoxYMax] > [BoxYMin])");
+
+                            t.HasCheckConstraint("CK_MissedRiskRecords_Comment", "LEN([Comment]) >= 3");
+
+                            t.HasCheckConstraint("CK_MissedRiskRecords_RiskClass", "[RiskClass] IS NULL OR [RiskClass] IN (N'Artificial Container', N'Breeding Place', N'Drain-Inlet', N'Tire', N'OTHER')");
+
+                            t.HasCheckConstraint("CK_MissedRiskRecords_VersionNo", "[VersionNo] >= 1");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
             modelBuilder.Entity("AeroGuard.Models.Entities.Mission", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1726,6 +1800,21 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.HasOne("AeroGuard.DataAccess.Identity.ApplicationUser", null)
                         .WithMany()
                         .HasForeignKey("UploadedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AeroGuard.Models.Entities.MissedRiskRecord", b =>
+                {
+                    b.HasOne("AeroGuard.Models.Entities.AnalysisAttempt", null)
+                        .WithMany()
+                        .HasForeignKey("AttemptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("AeroGuard.DataAccess.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("ReviewerUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

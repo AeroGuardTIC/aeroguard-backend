@@ -52,6 +52,7 @@ internal sealed record ReportFindings(IReadOnlyList<ReportItem> Accepted, IReadO
                         DetectionVerdict.Correct => acc, DetectionVerdict.WrongClass => cor, DetectionVerdict.FalsePositive => fp, _ => unr,
                     }).Add(item);
                 }
+                if (src.Missed.Count > 0 && !src.NoBox) mis.Add(new(f.Code, src, 0, null)); // R4c: human-marked on a boxed image/frame
                 if (!src.NoBox) continue;
                 if (src.SourceEffective == SourceVerdict.Incorrect) mis.Add(new(f.Code, src, 0, null));
                 else if (src.SourceEffective is null) unr.Add(new(f.Code, src, 0, null));
@@ -232,15 +233,20 @@ internal static class InspectionPdf
                         ("AI boxes (not findings)", cnt.Detections), ("Human-reviewed (definite verdict)", cnt.DetectionsResolved), ("Not reviewed", cnt.DetectionsNotReviewed),
                         ("UNSURE", cnt.DetectionsUnsure), ("Open disputes", cnt.OpenDisputes), ("MOCK AI boxes", cnt.MockDetections), ("REAL AI boxes", cnt.RealDetections),
                         ("No AI box: decided by a human", cnt.SourcesWithoutBoxes - cnt.NoBoxNotReviewed - cnt.NoBoxUnresolved), ("No AI box: potential risk missed by AI", cnt.NoBoxMissedRisk),
+                        ("With AI boxes: missed risk recorded by a human", cnt.MissedRiskRecorded), // R4c
                     ];
-                    for (var i = 0; i < left.Length; i++)
+                    for (var i = 0; i < Math.Max(left.Length, right.Length); i++)
                     {
                         var bg = i % 2 == 0 ? Soft : "#FFFFFF";
-                        t.Cell().Background(bg).PaddingVertical(1.5f).PaddingLeft(4).Text(left[i].Item1).FontSize(8.5f).FontColor(Muted);
-                        t.Cell().Background(bg).PaddingVertical(1.5f).PaddingRight(4).AlignRight().Text($"{left[i].Item2}").FontSize(8.5f).Bold();
+                        void Pair((string, int)[] side)
+                        {
+                            if (i >= side.Length) { t.Cell(); t.Cell(); return; }
+                            t.Cell().Background(bg).PaddingVertical(1.5f).PaddingLeft(4).Text(side[i].Item1).FontSize(8.5f).FontColor(Muted);
+                            t.Cell().Background(bg).PaddingVertical(1.5f).PaddingRight(4).AlignRight().Text($"{side[i].Item2}").FontSize(8.5f).Bold();
+                        }
+                        Pair(left);
                         t.Cell();
-                        t.Cell().Background(bg).PaddingVertical(1.5f).PaddingLeft(4).Text(right[i].Item1).FontSize(8.5f).FontColor(Muted);
-                        t.Cell().Background(bg).PaddingVertical(1.5f).PaddingRight(4).AlignRight().Text($"{right[i].Item2}").FontSize(8.5f).Bold();
+                        Pair(right);
                     }
                 });
 
@@ -262,8 +268,10 @@ internal static class InspectionPdf
                     found.Accepted, x => x.D!.Dispute == ReviewDisputeState.Resolved ? "Correct (SPHI resolution)" : $"Correct ({x.D.Reviews.Count} reviewer(s))", empty);
                 FindingTable(col, "Corrected-class findings", "Reviewers confirmed a potential risk but not the AI class. The corrected class is the structured class the reviewers (or a resolving SPHI) chose; older reviews without one show 'not recorded'.",
                     found.Corrected, x => "Wrong class, corrected to " + CorrectedClass(x.D!) + Notes(x.D!.Reviews.Where(r => r.Verdict == DetectionVerdict.WrongClass).Select(r => r.Comment)), empty);
-                FindingTable(col, "Human-verified missed-by-AI risks", "Images/frames without an AI box where the reviewers agree that a potential risk is visible. Human-marked, not AI.",
-                    found.Missed, x => "Missed by AI" + Notes(x.Src.Decisions.Where(r => r.Verdict == SourceVerdict.Incorrect).Select(r => r.Comment)), empty);
+                FindingTable(col, "Human-verified missed-by-AI risks", "Images/frames without an AI box where the reviewers agree that a potential risk is visible, and potential risks a reviewer recorded on images/frames that have other AI boxes. Human-marked, not AI.",
+                    found.Missed, x => x.Src.NoBox
+                        ? "Missed by AI" + Notes(x.Src.Decisions.Where(r => r.Verdict == SourceVerdict.Incorrect).Select(r => r.Comment))
+                        : $"Missed by AI, recorded by a reviewer ({x.Src.Missed.Count}; human-marked, not AI)" + Notes(x.Src.Missed.Select(MissedNote)), empty);
                 if (s.Kind != ReportKind.Final)   // FINAL is refused while any item is unresolved (ReportReadiness), so this list can only exist in a DRAFT
                     FindingTable(col, "Unresolved (DRAFT only; cannot reach FINAL)", "Not reviewed, UNSURE, disputed, or reviewers disagree. These are not findings yet.",
                         found.Unresolved, x => x.D is { } d ? Outcome(d) : x.Src.Decisions.Count == 0 ? "No decision yet (no AI box)" : "UNSURE or reviewers disagree (no AI box)", empty);
@@ -311,6 +319,16 @@ internal static class InspectionPdf
                             foreach (var r in x.Decisions.Where(r => r.Verdict == SourceVerdict.Incorrect))
                                 col.Item().Text($"- {Label(x)} · reviewer {r.ReviewerUid} (v{r.VersionNo}): {r.Comment}"
                                                 + (x.SourceEffective is null ? " · reviewers disagree (unresolved)" : "")).FontSize(8.5f);
+                    }
+                    // R4c (D12): each active missed-risk record on an image/frame that HAS AI boxes, printed in full.
+                    var boxedMissed = ev.Sources.Where(x => !x.NoBox && x.Missed.Count > 0).ToList();
+                    if (boxedMissed.Count > 0)
+                    {
+                        col.Item().PaddingTop(4).Text($"Potential risk the AI missed, recorded by a reviewer on an image/frame with AI boxes ({boxedMissed.Sum(x => x.Missed.Count)}; human-marked, not AI)").Bold().FontSize(9).FontColor(Dark);
+                        foreach (var x in boxedMissed)
+                            foreach (var r in x.Missed)
+                                col.Item().Text($"- {Label(x)} · SHA-256 {x.FileSha256?[..12]}… · reviewer {r.ReviewerUid} · {Utc(r.AtUtc)} UTC · {MissedNote(r)}"
+                                                + (r.XMin is { } bx ? $" · human box {bx:0}, {r.YMin:0} - {r.XMax:0}, {r.YMax:0} px (dashed in the evidence view)" : "")).FontSize(8.5f);
                     }
                     SourceList(col, appendix, f.Code, "Analysed, no AI box", ev.Sources.Where(NoBox).ToList(),
                         "An analysed image/frame without an AI box does not certify the absence of mosquito risk.");
@@ -514,6 +532,8 @@ internal static class InspectionPdf
         d.ResolvedCorrectedClassName is { } resolved ? $"{resolved} (SPHI resolution)"
         : string.Join(" / ", d.Reviews.Where(r => r.Verdict == DetectionVerdict.WrongClass).Select(r => r.CorrectedClassName ?? "not recorded").Distinct());
 
+    private static string MissedNote(EvidenceMissedRisk r) => (r.RiskClass is { } c ? $"{(c == MissedRiskRules.Other ? "other" : c)}: " : "") + r.Comment;
+
     private static string Notes(IEnumerable<string?> comments) =>
         string.Join("; ", comments.Where(c => !string.IsNullOrWhiteSpace(c))) is { Length: > 0 } n ? $": {n}" : "";
 
@@ -558,6 +578,14 @@ internal static class InspectionPdf
             sb.Append(CultureInfo.InvariantCulture,
                 $"<text x=\"{d.XMin + font * 0.35:0.#}\" y=\"{y + font * 1.05:0.#}\" font-size=\"{font:0.#}\" font-family=\"Lato\" font-weight=\"bold\" fill=\"#FFFFFF\">{label}</text>");
         }
+        // R4c: human-marked missed-risk boxes are dashed and labelled, so they are never read as AI output.
+        foreach (var m in src.Missed.Where(m => m.XMin is not null))
+        {
+            sb.Append(CultureInfo.InvariantCulture,
+                $"<rect x=\"{m.XMin:0.#}\" y=\"{m.YMin:0.#}\" width=\"{m.XMax - m.XMin:0.#}\" height=\"{m.YMax - m.YMin:0.#}\" fill=\"none\" stroke=\"#00B3FF\" stroke-width=\"{stroke:0.##}\" stroke-dasharray=\"{stroke * 4:0.##} {stroke * 3:0.##}\"/>");
+            sb.Append(CultureInfo.InvariantCulture,
+                $"<text x=\"{m.XMin + font * 0.2:0.#}\" y=\"{m.YMax - font * 0.3:0.#}\" font-size=\"{font * 0.8:0.#}\" font-family=\"Lato\" font-weight=\"bold\" fill=\"#00B3FF\">HUMAN - NOT AI</text>");
+        }
         if (src.Provenance == InferenceProvenance.Mock)
         {
             sb.Append(CultureInfo.InvariantCulture, $"<rect x=\"0\" y=\"{h - font * 1.7:0.#}\" width=\"{w}\" height=\"{font * 1.7:0.#}\" fill=\"#B42318\" fill-opacity=\"0.88\"/>");
@@ -571,7 +599,7 @@ internal static class InspectionPdf
     private static bool UsesLocalScript(ReportSnapshot s) =>
         new[] { s.MissionName, s.Location, s.UnitCode, s.OwnerUid, s.GeneratedByUid }
             .Concat(s.Flights.SelectMany(f => f.Evidence.Sources.SelectMany(x =>
-                new[] { x.Name, x.ModelName ?? "" }.Concat(x.Detections.SelectMany(d => new[] { d.ClassName }.Concat(d.Reviews.Select(r => r.Comment ?? "")))))))
+                new[] { x.Name, x.ModelName ?? "" }.Concat(x.Missed.Select(m => m.Comment)).Concat(x.Detections.SelectMany(d => new[] { d.ClassName }.Concat(d.Reviews.Select(r => r.Comment ?? "")))))))
             .Any(t => LocalScript.IsMatch(t ?? ""));
 
     private static string Utc(DateTime t) => t.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);

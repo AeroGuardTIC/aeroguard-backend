@@ -221,6 +221,27 @@ public class InspectionPdfRenderTests
         }
     }
 
+    /// <summary>R4c (D12): a human-marked missed risk on a boxed frame is a finding in the missed-by-AI section, is disclosed,
+    /// is drawn dashed as "HUMAN - NOT AI" and does not block FINAL (D12.2 a).</summary>
+    [Fact]
+    public void R4c_missed_risk_on_a_boxed_frame_is_listed_dashed_and_FINAL_is_allowed()
+    {
+        const InferenceProvenance R = InferenceProvenance.Real;
+        var src = Source("boxed.png", 640, 360, AnalysisAttemptState.Completed, R,
+            [Det(R, 60, 60, 80, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.Correct), Rev("AG-FIXTURE-2", 1, DetectionVerdict.Correct)])])
+            with { MissedRisks = [new EvidenceMissedRisk("AG-FIXTURE-2", "Tire", "water in a tyre, lower right (fixture)", 400, 200, 520, 300, At)] };
+        var f = Flight("AG-M-FIXTURE-F01", "Completed", 1, [src]);
+        var s = Snapshot("R4c missed risk on a boxed frame", ReportKind.Final, [f]);
+        Assert.Equal(1, s.Counts.MissedRiskRecorded);
+        Assert.Contains(s.Disclosures, d => d.Code == "MISSED_RISK");
+        var found = ReportFindings.From(s.Flights);
+        Assert.Equal((1, 1, 2), (found.Accepted.Count, found.Missed.Count, found.FindingCount));
+        var svg = InspectionPdf.Boxes(src);
+        Assert.Contains("stroke-dasharray", svg);
+        Assert.Contains("HUMAN - NOT AI", svg);
+        Assert.InRange(Render("r4c-boxed-missed-final", s).Pages, 1, 4);
+    }
+
     [Fact]
     public void MOCK_report_keeps_every_synthetic_output_warning()
     {

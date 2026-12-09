@@ -91,7 +91,7 @@ public class DashboardService(AeroGuardDbContext db, Microsoft.Extensions.Option
             .OrderByDescending(g => g.Count()).ThenBy(g => g.Key).ToDictionary(g => g.Key, g => g.Count());
         // Same no-box rule as readiness and review (C-04 4.1): a current run without findings, decided INCORRECT by humans.
         var evidence = await FlightEvidence.LoadAsync(db, await flights.Select(f => f.Id).ToListAsync(ct), ct, threshold);
-        var missedByAi = evidence.Values.SelectMany(e => e.Sources).Count(s => s.NoBox && s.SourceEffective == SourceVerdict.Incorrect);
+        var missedByAi = evidence.Values.SelectMany(e => e.Sources).Sum(s => (s.NoBox && s.SourceEffective == SourceVerdict.Incorrect ? 1 : 0) + s.Missed.Count);
 
         var outcomes = await OutcomesAsync(current.Select(c => c.Id).ToList(), ct);
         var unitCode = await db.OrganizationUnits.Where(o => o.Id == actor.UnitId).Select(o => o.Code).SingleAsync(ct);

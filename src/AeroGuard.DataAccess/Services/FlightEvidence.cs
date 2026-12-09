@@ -17,6 +17,9 @@ internal sealed record EvidenceDetection(
 /// <summary>C-04 4.1: a reviewer's CURRENT decision on a no-box image/frame.</summary>
 internal sealed record EvidenceSourceReview(string ReviewerUid, int VersionNo, SourceVerdict Verdict, string? Comment, DateTime AtUtc);
 
+/// <summary>R4c (D12): the current version of one active (not withdrawn) missed-risk record on a boxed image/frame. Human-marked, not AI.</summary>
+internal sealed record EvidenceMissedRisk(string ReviewerUid, string? RiskClass, string Comment, double? XMin, double? YMin, double? XMax, double? YMax, DateTime AtUtc);
+
 /// <summary>One analysable unit: a still image, or one extracted frame of a video. State = the current run's latest attempt.</summary>
 internal sealed record EvidenceSource(
     Guid MediaId, Guid? FrameId, MediaKind Kind, string Name, long? TimestampMs, string StorageKey,
@@ -24,12 +27,15 @@ internal sealed record EvidenceSource(
     IReadOnlyList<EvidenceDetection> Detections, Guid? AttemptId = null, IReadOnlyList<EvidenceSourceReview>? SourceReviews = null,
     int BelowThreshold = 0, // D34: raw boxes of the current run below the test/demo review threshold (kept, not findings)
     string? CheckpointSha256 = null, string? ClassMapSha256 = null,
-    string? FileSha256 = null) // R5 provenance: SHA-256 (hex) of the stored image or extracted frame
+    string? FileSha256 = null, // R5 provenance: SHA-256 (hex) of the stored image or extracted frame
+    IReadOnlyList<EvidenceMissedRisk>? MissedRisks = null)
 {
     /// <summary>C-04 4.1 target: the current run completed without any AI box.</summary>
     public bool NoBox => State == AnalysisAttemptState.Completed && Detections.Count == 0;
     public IReadOnlyList<EvidenceSourceReview> Decisions => SourceReviews ?? [];
     public SourceVerdict? SourceEffective => ReviewCoverage.SourceEffective(Decisions.Select(r => r.Verdict).ToList());
+    /// <summary>R4c: active missed-risk records (disclosure only, never a FINAL blocker: D12.2 a).</summary>
+    public IReadOnlyList<EvidenceMissedRisk> Missed => MissedRisks ?? [];
 }
 
 internal sealed record FlightEvidenceSet(Guid FlightId, int MediaCount, int VideosNotReady, int VideosExtractionFailed, IReadOnlyList<EvidenceSource> Sources)
@@ -81,6 +87,13 @@ internal static class FlightEvidence
                                    where !db.SourceReviews.Any(n => n.AttemptId == r.AttemptId && n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo)
                                    select new { r.AttemptId, u.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc }).ToListAsync(ct);
         var sourceReviewsBy = sourceReviews.ToLookup(r => r.AttemptId);
+        // R4c: the head version of each record chain on a current run; a withdrawn head drops the record.
+        var missedRisks = await (from r in db.MissedRiskRecords
+                                 join a in latest on r.AttemptId equals a.Id
+                                 join u in db.Users on r.ReviewerUserId equals u.Id
+                                 where !r.IsWithdrawn && !db.MissedRiskRecords.Any(n => n.RecordKey == r.RecordKey && n.VersionNo > r.VersionNo)
+                                 select new { r.AttemptId, u.PublicUid, r.RiskClass, r.Comment, r.BoxXMin, r.BoxYMin, r.BoxXMax, r.BoxYMax, r.CreatedAtUtc }).ToListAsync(ct);
+        var missedBy = missedRisks.ToLookup(r => r.AttemptId);
         var disputes = await db.ReviewDisputes.Where(d => flightIds.Contains(d.FlightId))
             .Select(d => new { d.DetectionId, d.State, d.EffectiveVerdict, d.EffectiveCorrectedClassName }).ToDictionaryAsync(d => d.DetectionId, ct);
 
@@ -102,7 +115,9 @@ internal static class FlightEvidence
                 att?.ImageWidth, att?.ImageHeight, boxes, att?.Id,
                 att is null ? [] : sourceReviewsBy[att.Id].OrderBy(r => r.CreatedAtUtc)
                     .Select(r => new EvidenceSourceReview(r.PublicUid, r.VersionNo, r.Verdict, r.Comment, r.CreatedAtUtc)).ToList(),
-                att is null ? 0 : belowBy.GetValueOrDefault(att.Id), att?.CheckpointSha256, att?.ClassMapSha256, Convert.ToHexStringLower(sha));
+                att is null ? 0 : belowBy.GetValueOrDefault(att.Id), att?.CheckpointSha256, att?.ClassMapSha256, Convert.ToHexStringLower(sha),
+                att is null ? [] : missedBy[att.Id].OrderBy(r => r.CreatedAtUtc)
+                    .Select(r => new EvidenceMissedRisk(r.PublicUid, r.RiskClass, r.Comment, r.BoxXMin, r.BoxYMin, r.BoxXMax, r.BoxYMax, r.CreatedAtUtc)).ToList());
         }
 
         var framesBy = frames.ToLookup(f => f.MediaAssetId);

@@ -70,3 +70,28 @@ public class ReviewDisputeEvent
     public Guid ActorUserId { get; set; }
     public DateTime OccurredAtUtc { get; set; }
 }
+
+/// <summary>
+/// R4c (D12, I-7.6, M-MR): one immutable version of ONE reviewer's missed-risk record on an analysed image/frame whose
+/// current run HAS AI boxes: a potential risk the AI did not box. RecordKey identifies the record's chain; only its
+/// author appends versions (edit or withdraw). Bound to the analysis attempt (D12.1 a), disclosure only (D12.2 a),
+/// no challenge record (D12.3 a). The no-box rule (C-04 4.1, <see cref="SourceReview"/>) is unchanged. Append-only by trigger.
+/// </summary>
+public class MissedRiskRecord
+{
+    public long Id { get; set; }
+    public Guid RecordKey { get; set; }
+    public int VersionNo { get; set; }
+    public Guid AttemptId { get; set; }
+    public Guid ReviewerUserId { get; set; }
+    /// <summary>Optional: one approved class-map name, or OTHER.</summary>
+    public string? RiskClass { get; set; }
+    public required string Comment { get; set; }
+    /// <summary>Optional human box: pixel XYXY in the stored file's grid, EXIF not applied (same as Detection). All four or none.</summary>
+    public double? BoxXMin { get; set; }
+    public double? BoxYMin { get; set; }
+    public double? BoxXMax { get; set; }
+    public double? BoxYMax { get; set; }
+    public bool IsWithdrawn { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+}
