@@ -150,6 +150,50 @@ public class LocationTests(AeroGuardApiFactory factory) : IClassFixture<AeroGuar
     }
 
     [Fact]
+    public async Task R11_inspection_radius_is_50_to_5000_m_in_50_m_steps_and_drives_the_site_warning()
+    {
+        var s = await LoginAsync();
+        foreach (var bad in new[] { 0, 49, 75, 5050, -50 })
+        {
+            var r = await SendAsync(s, HttpMethod.Post, "/api/v1/missions", new
+            {
+                name = AeroGuardApiFactory.UniqueName("Synthetic radius"), locationName = "Synthetic ward 9",
+                missionDate = AeroGuardApiFactory.FutureMissionDate, location = Nallur, inspectionRadiusM = bad,
+            });
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        }
+        var created = await SendAsync(s, HttpMethod.Post, "/api/v1/missions", new
+        {
+            name = AeroGuardApiFactory.UniqueName("Synthetic radius"), locationName = "Synthetic ward 9",
+            missionDate = AeroGuardApiFactory.FutureMissionDate, location = Nallur, inspectionRadiusM = 1000,
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var m = (await created.Content.ReadFromJsonAsync<MissionDto>())!;
+        Assert.Equal(1000, m.InspectionRadiusM);
+        m = await ActivateAsync(s, m);
+
+        // About 3 km away: inside the 10 km default, but outside this mission's 1000 m area, so a reason is required.
+        var near = await SendAsync(s, HttpMethod.Post, $"/api/v1/missions/{m.Code}/flights", new { notes = "near", site = NearPin });
+        Assert.Equal(HttpStatusCode.BadRequest, near.StatusCode);
+        Assert.Contains("inspection radius", await near.Content.ReadAsStringAsync());
+        var kept = await SendAsync(s, HttpMethod.Post, $"/api/v1/missions/{m.Code}/flights", new { notes = "near", site = NearPin, siteOverrideReason = "Drain cluster just outside the area" });
+        var f = (await kept.Content.ReadFromJsonAsync<FlightDto>())!;
+        Assert.InRange(f.SiteOutsideKm!.Value, 2.5, 3.2);
+
+        // Widening to 5000 m brings the site inside; omitting the radius on update keeps it.
+        var wide = await SendAsync(s, HttpMethod.Patch, $"/api/v1/missions/{m.Code}", new
+        {
+            name = m.Name, locationName = m.LocationName, missionDate = m.MissionDate, expectedVersion = m.Version, inspectionRadiusM = 5000,
+        });
+        Assert.Equal(HttpStatusCode.OK, wide.StatusCode);
+        m = (await wide.Content.ReadFromJsonAsync<MissionDto>())!;
+        var same = await SendAsync(s, HttpMethod.Patch, $"/api/v1/missions/{m.Code}", new { name = m.Name, locationName = m.LocationName, missionDate = m.MissionDate, expectedVersion = m.Version });
+        Assert.Equal(5000, (await same.Content.ReadFromJsonAsync<MissionDto>())!.InspectionRadiusM);
+        var flight = (await (await SendAsync(s, HttpMethod.Get, $"/api/v1/flights/{f.Code}")).Content.ReadFromJsonAsync<FlightDto>())!;
+        Assert.Equal((null, null), (flight.SiteOutsideKm, flight.SiteOverrideReason));
+    }
+
+    [Fact]
     public void Distance_and_rules_hold_for_known_points()
     {
         var km = LocationRules.DistanceKm(9.674568m, 80.029664m, 9.66m, 80.01m);
@@ -159,6 +203,10 @@ public class LocationTests(AeroGuardApiFactory factory) : IClassFixture<AeroGuar
         Assert.Null(LocationRules.Validate(new LocationInput(null, null, null, null, null, null), "location"));
         Assert.NotNull(LocationRules.Validate(new LocationInput("x", null, 9.67m, 80.02m, "MAP_PIN", "N1"), "location"));
         Assert.NotNull(LocationRules.Validate(new LocationInput("bad\u0001name", null, 9.67m, 80.02m, "MAP_PIN", null), "location"));
+        Assert.Null(LocationRules.ValidateRadius(null));
+        Assert.Null(LocationRules.ValidateRadius(50));
+        Assert.Null(LocationRules.ValidateRadius(5000));
+        Assert.NotNull(LocationRules.ValidateRadius(5001));
     }
 }
 

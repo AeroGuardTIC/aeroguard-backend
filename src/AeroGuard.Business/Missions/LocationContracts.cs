@@ -26,6 +26,13 @@ public static class LocationRules
     /// <summary>A flight site beyond the warning radius is saved only with a recorded reason (Abi: configurable warning + override).</summary>
     public const int MinOverrideReason = 3, MaxOverrideReason = 500;
 
+    /// <summary>R11 / DEC-A2: inspection radius 50-5000 m in 50 m steps.</summary>
+    public const int MinRadiusM = 50, MaxRadiusM = 5000, RadiusStepM = 50;
+
+    public static string? ValidateRadius(int? m) =>
+        m is null || (m is >= MinRadiusM and <= MaxRadiusM && m % RadiusStepM == 0) ? null
+            : $"inspectionRadiusM must be {MinRadiusM} to {MaxRadiusM} metres in {RadiusStepM} m steps.";
+
     public static bool HasPoint(LocationInput? l) => l is not null && (l.Lat is not null || l.Lon is not null);
 
     /// <summary>The first rule the input breaks, as a message safe to show; null when valid (a null input is valid).</summary>

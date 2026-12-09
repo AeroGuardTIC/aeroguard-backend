@@ -19,6 +19,8 @@ public class Mission
     public string? LocationSource { get; set; }
     public string? LocationOsmRef { get; set; }
     public string? LocationDataVersion { get; set; }
+    // Migration #13 / R11 (DEC-A2): inspection radius around the mission location, 50-5000 m in 50 m steps; null = not set.
+    public int? InspectionRadiusM { get; set; }
     public DateOnly MissionDate { get; set; }
     public string? Notes { get; set; }
     public MissionState State { get; set; }

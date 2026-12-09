@@ -125,6 +125,7 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
                 t.HasCheckConstraint("CK_Missions_Location_Point",
                     "([LocationLat] IS NULL AND [LocationLon] IS NULL AND [LocationSource] IS NULL) OR ([LocationLat] BETWEEN 5.5 AND 10.2 AND [LocationLon] BETWEEN 79.3 AND 82.2 AND [LocationSource] IN ('GEOCODER','MAP_PIN'))");
                 t.HasCheckConstraint("CK_Missions_Location_OsmRef", "[LocationOsmRef] IS NULL OR [LocationSource] = 'GEOCODER'");
+                t.HasCheckConstraint("CK_Missions_InspectionRadius", "[InspectionRadiusM] IS NULL OR ([InspectionRadiusM] BETWEEN 50 AND 5000 AND [InspectionRadiusM] % 50 = 0)");
             });
             e.Property(x => x.Notes).HasMaxLength(2000);
             e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);

@@ -854,6 +854,9 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.Property<Guid>("CreatedByUserId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int?>("InspectionRadiusM")
+                        .HasColumnType("int");
+
                     b.Property<string>("LocationAddress")
                         .HasMaxLength(300)
                         .HasColumnType("nvarchar(300)");
@@ -930,6 +933,8 @@ namespace AeroGuard.DataAccess.Data.Migrations
 
                     b.ToTable("Missions", t =>
                         {
+                            t.HasCheckConstraint("CK_Missions_InspectionRadius", "[InspectionRadiusM] IS NULL OR ([InspectionRadiusM] BETWEEN 50 AND 5000 AND [InspectionRadiusM] % 50 = 0)");
+
                             t.HasCheckConstraint("CK_Missions_Location_OsmRef", "[LocationOsmRef] IS NULL OR [LocationSource] = 'GEOCODER'");
 
                             t.HasCheckConstraint("CK_Missions_Location_Point", "([LocationLat] IS NULL AND [LocationLon] IS NULL AND [LocationSource] IS NULL) OR ([LocationLat] BETWEEN 5.5 AND 10.2 AND [LocationLon] BETWEEN 79.3 AND 82.2 AND [LocationSource] IN ('GEOCODER','MAP_PIN'))");
