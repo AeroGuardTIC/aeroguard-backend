@@ -272,22 +272,30 @@ internal static class InspectionPdf
                 if (empty.Count > 0 && sources.Count > 0)   // nothing analysed yet: the readiness block already says so
                     col.Item().Text(t => { t.Span("No items in: ").Bold().FontColor(Dark); t.Span(string.Join("; ", empty) + ".").FontColor(Muted); });
 
-                if (sources.Count > 0)
-                    col.Item().Element(Section).Text("Evidence and review summary by flight").Bold().FontSize(11).FontColor(Dark);
+                var sectionHeading = sources.Count > 0;
                 foreach (var f in s.Flights)
                 {
                     var ev = f.Evidence;
-                    col.Item().PaddingTop(6).Background(Soft).BorderLeft(3).BorderColor(Teal).PaddingVertical(4).PaddingHorizontal(6)
-                        .Text($"Flight {f.Code} · {f.State} · {f.MediaCount} uploaded file(s)").Bold().FontSize(11).FontColor(Dark);
-                    if (ev.Sources.Count == 0)
-                        col.Item().Text(ev.VideosNotReady > 0 ? "Video frames are not available yet." : "No analysable evidence.").FontColor(Muted);
-                    else
+                    var withHeading = sectionHeading;
+                    sectionHeading = false;
+                    // UI-27: the section heading (first flight only), the flight heading and its summary line stay on one page;
+                    // the flight's lists and evidence after them paginate normally.
+                    col.Item().PreventPageBreak().Column(k =>
                     {
-                        var analysed = ev.Sources.Count(x => x.State == AnalysisAttemptState.Completed);
-                        col.Item().Text($"Images/frames {ev.Sources.Count} · analysed {analysed} · failed {ev.Sources.Count(Failed)} · in progress {ev.Sources.Count(Running)} · " +
-                                        $"not analysed {ev.Sources.Count(x => x.State is null)} · with AI box {ev.Sources.Count(x => x.Detections.Count > 0)} · " +
-                                        $"analysed without AI box {ev.Sources.Count(NoBox)}").FontSize(8.5f).FontColor(Muted);
-                    }
+                        if (withHeading)
+                            k.Item().Element(Section).Text("Evidence and review summary by flight").Bold().FontSize(11).FontColor(Dark);
+                        k.Item().PaddingTop(6).Background(Soft).BorderLeft(3).BorderColor(Teal).PaddingVertical(4).PaddingHorizontal(6)
+                            .Text($"Flight {f.Code} · {f.State} · {f.MediaCount} uploaded file(s)").Bold().FontSize(11).FontColor(Dark);
+                        if (ev.Sources.Count == 0)
+                            k.Item().Text(ev.VideosNotReady > 0 ? "Video frames are not available yet." : "No analysable evidence.").FontColor(Muted);
+                        else
+                        {
+                            var analysed = ev.Sources.Count(x => x.State == AnalysisAttemptState.Completed);
+                            k.Item().Text($"Images/frames {ev.Sources.Count} · analysed {analysed} · failed {ev.Sources.Count(Failed)} · in progress {ev.Sources.Count(Running)} · " +
+                                          $"not analysed {ev.Sources.Count(x => x.State is null)} · with AI box {ev.Sources.Count(x => x.Detections.Count > 0)} · " +
+                                          $"analysed without AI box {ev.Sources.Count(NoBox)}").FontSize(8.5f).FontColor(Muted);
+                        }
+                    });
                     var stillSplitting = ev.VideosNotReady - ev.VideosExtractionFailed;
                     if (ev.Sources.Count > 0 && stillSplitting > 0)
                         col.Item().Text($"{stillSplitting} video(s) are still being split into frames.").FontSize(8.5f).FontColor(Muted);
@@ -502,7 +510,7 @@ internal static class InspectionPdf
     }
 
     /// <summary>R4b: the SPHI's resolved class wins; otherwise the reviewers' structured classes (never inferred from comments, I-7.7).</summary>
-    private static string CorrectedClass(EvidenceDetection d) =>
+    internal static string CorrectedClass(EvidenceDetection d) =>
         d.ResolvedCorrectedClassName is { } resolved ? $"{resolved} (SPHI resolution)"
         : string.Join(" / ", d.Reviews.Where(r => r.Verdict == DetectionVerdict.WrongClass).Select(r => r.CorrectedClassName ?? "not recorded").Distinct());
 
