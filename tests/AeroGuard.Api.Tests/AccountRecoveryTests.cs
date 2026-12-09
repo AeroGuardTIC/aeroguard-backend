@@ -251,6 +251,64 @@ public class AccountRecoveryTests(RecoveryApiFactory factory) : IClassFixture<Re
     }
 
     [Fact]
+    public async Task Verification_link_is_single_use_and_bound_to_its_own_account()
+    {
+        var emailA = Gmail();
+        var a = await factory.CreateUserAsync(RoleKeys.Phi, emailA, emailConfirmed: false);
+        var b = await factory.CreateUserAsync(RoleKeys.Phi, Gmail(), emailConfirmed: false);
+        var client = factory.NewClient();
+        var (_, session) = await Session.LoginAsync(client, a.PublicUid, a.Password);
+        await client.SendAsync(session!.Request(HttpMethod.Post, "/api/v1/auth/email/verification"));
+        var (uid, token) = ParseLink(await factory.Mail.WaitForAsync(emailA, "Verify"), "verify-email");
+
+        // A's token presented for B: refused, B stays unverified.
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/v1/auth/email/confirm", new { publicUid = b.PublicUid, token })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync("/api/v1/auth/email/confirm", new { publicUid = uid, token })).StatusCode);
+        var replay = await client.PostAsJsonAsync("/api/v1/auth/email/confirm", new { publicUid = uid, token });
+        Assert.Equal(HttpStatusCode.BadRequest, replay.StatusCode);
+        Assert.Contains("invalid or has expired", await replay.Content.ReadAsStringAsync());
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AeroGuardDbContext>();
+        Assert.False(await db.Users.Where(u => u.Id == b.Id).Select(u => u.EmailConfirmed).SingleAsync());
+        Assert.True(await db.Users.Where(u => u.Id == a.Id).Select(u => u.EmailConfirmed).SingleAsync());
+    }
+
+    [Fact]
+    public async Task D55_failed_reset_keeps_the_lockout_and_only_a_successful_reset_clears_it()
+    {
+        var email = Gmail();
+        var user = await factory.CreateUserAsync(RoleKeys.Phi, email, emailConfirmed: true);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<DataAccess.Identity.ApplicationUser>>();
+            var u = (await users.FindByIdAsync(user.Id.ToString()))!;
+            await users.SetLockoutEnabledAsync(u, true);
+            Assert.True((await users.SetLockoutEndDateAsync(u, DateTimeOffset.UtcNow.AddMinutes(15))).Succeeded);
+        }
+        var client = factory.NewClient();
+        Assert.NotEqual(HttpStatusCode.OK, (await Session.LoginAsync(client, user.PublicUid, user.Password)).Response.StatusCode);
+
+        await RequestAsync(user.PublicUid);
+        var (uid, token) = ParseLink(await factory.Mail.WaitForAsync(email, "password reset"), "reset-password");
+        Assert.Equal(HttpStatusCode.BadRequest, (await ConfirmAsync(uid, token[..^4] + "AAAA")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ConfirmAsync(uid, token, "password")).StatusCode);
+
+        async Task<DateTimeOffset?> LockoutEnd()
+        {
+            using var s = factory.Services.CreateScope();
+            var db = s.ServiceProvider.GetRequiredService<AeroGuardDbContext>();
+            return await db.Users.Where(x => x.Id == user.Id).Select(x => x.LockoutEnd).SingleAsync();
+        }
+        Assert.True(await LockoutEnd() > DateTimeOffset.UtcNow, "failed resets must not unlock");
+        Assert.NotEqual(HttpStatusCode.OK, (await Session.LoginAsync(client, user.PublicUid, user.Password)).Response.StatusCode);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await ConfirmAsync(uid, token)).StatusCode);
+        Assert.Null(await LockoutEnd());
+        Assert.Equal(HttpStatusCode.OK, (await Session.LoginAsync(client, user.PublicUid, NewPassword)).Response.StatusCode);
+    }
+
+    [Fact]
     public async Task Availability_reports_off_while_smtp_is_disabled()
     {
         var body = await factory.NewClient().GetStringAsync("/api/v1/auth/recovery");
@@ -293,6 +351,21 @@ public class AccountRecoveryExpiryTests(ShortTokenRecoveryFactory factory) : ICl
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Contains("invalid or has expired", doc.RootElement.GetRawText());
+    }
+
+    [Fact]
+    public async Task Expired_verification_link_is_rejected()
+    {
+        var email = $"ag.vex.{Guid.NewGuid():N}"[..22] + "@gmail.com";
+        var user = await factory.CreateUserAsync(RoleKeys.Phi, email, emailConfirmed: false);
+        var client = factory.NewClient();
+        var (_, session) = await Session.LoginAsync(client, user.PublicUid, user.Password);
+        await client.SendAsync(session!.Request(HttpMethod.Post, "/api/v1/auth/email/verification"));
+        var m = Regex.Match((await factory.Mail.WaitForAsync(email, "Verify")).TextBody, @"#uid=([^&\s]+)&token=(\S+)");
+        await Task.Delay(2500);
+        var response = await client.PostAsJsonAsync("/api/v1/auth/email/confirm",
+            new { publicUid = Uri.UnescapeDataString(m.Groups[1].Value), token = Uri.UnescapeDataString(m.Groups[2].Value) });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 }
 
