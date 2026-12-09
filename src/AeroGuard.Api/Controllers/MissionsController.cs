@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace AeroGuard.Api.Controllers;
 
-public record MissionRequest(string? Name, string? LocationName, DateOnly? MissionDate, string? Notes, string? ExpectedVersion, LocationInput? Location = null);
+public record MissionRequest(string? Name, string? LocationName, DateOnly? MissionDate, string? Notes, string? ExpectedVersion, LocationInput? Location = null, int? InspectionRadiusM = null);
 public record TransitionRequest(string? TargetState, string? Reason, string? ExpectedVersion);
 public record FlightRequest(string? Name, string? Notes, string? ExpectedVersion, LocationInput? Site = null, string? SiteOverrideReason = null);
 
@@ -21,7 +21,7 @@ public class MissionsController(IMissionService missions) : ControllerBase
     public async Task<IActionResult> Create(MissionRequest request, [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey, CancellationToken ct)
     {
         var result = await missions.CreateAsync(User.GetUserId(),
-            new CreateMissionCommand(request.Name, request.LocationName, request.MissionDate, request.Notes, idempotencyKey, request.Location), ct);
+            new CreateMissionCommand(request.Name, request.LocationName, request.MissionDate, request.Notes, idempotencyKey, request.Location, request.InspectionRadiusM), ct);
         if (!result.Succeeded)
             return ApiProblems.From(result);
         var (mission, replayed) = (result.Value!.Value, result.Value.Replayed);
@@ -47,7 +47,7 @@ public class MissionsController(IMissionService missions) : ControllerBase
     public async Task<IActionResult> Update(string code, MissionRequest request, CancellationToken ct)
     {
         var result = await missions.UpdateAsync(User.GetUserId(), code,
-            new UpdateMissionCommand(request.Name, request.LocationName, request.MissionDate, request.Notes, request.ExpectedVersion, request.Location), ct);
+            new UpdateMissionCommand(request.Name, request.LocationName, request.MissionDate, request.Notes, request.ExpectedVersion, request.Location, request.InspectionRadiusM), ct);
         return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
     }
 
