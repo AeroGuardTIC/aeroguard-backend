@@ -179,8 +179,18 @@ public class AccountService(
         return ServiceResult<AccountRowDto>.Ok((await RowsAsync(null, target.Id, ct)).Single());
     }
 
-    public async Task<ServiceResult<CreatedAccount>> ResetAsync(Guid actorId, string publicUid, CancellationToken ct = default)
+    public static readonly string[] VerificationMethods = ["PHONE", "IN_PERSON"];
+
+    public async Task<ServiceResult<CreatedAccount>> ResetAsync(Guid actorId, string publicUid, string? verificationMethod, string? reference, CancellationToken ct = default)
     {
+        // F-plan #3: no assisted reset without a recorded identity check (method + request reference).
+        var method = verificationMethod?.Trim().ToUpperInvariant();
+        reference = reference?.Trim();
+        if (method is null || !VerificationMethods.Contains(method))
+            return ServiceResult<CreatedAccount>.Fail(ServiceError.Validation, "Choose how the person's identity was verified (phone or in person).");
+        if (string.IsNullOrEmpty(reference) || reference.Length is < 3 or > 64 || !reference.All(c => char.IsAsciiLetterOrDigit(c) || " ._/#:-".Contains(c)))
+            return ServiceResult<CreatedAccount>.Fail(ServiceError.Validation, "Enter the request reference (3–64 letters, digits or . _ / # : -).");
+
         var (target, targetRole, fail) = await ManageableAsync<CreatedAccount>(actorId, publicUid, ct);
         if (fail is not null)
             return fail;
@@ -205,7 +215,8 @@ public class AccountService(
         await auth.RevokeSessionsAsync(target.Id, "ACCOUNT_RESET", now, ct);
         db.AccountSecurityEvents.Add(new AccountSecurityEvent
         {
-            UserId = target.Id, ActorUserId = actorId, EventType = "ACCOUNT_RESET", Detail = targetRole, OccurredAtUtc = now,
+            UserId = target.Id, ActorUserId = actorId, EventType = "ACCOUNT_RESET", OccurredAtUtc = now,
+            Detail = $"{targetRole}; identity verified: {method}; request ref: {reference}", // officer = ActorUserId, time = OccurredAtUtc
         });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
