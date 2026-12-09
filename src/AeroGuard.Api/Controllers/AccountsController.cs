@@ -11,6 +11,7 @@ public record CreateSphiRequest(string? FullName, string? Email, string? Organiz
 public record CreatePhiRequest(string? FullName, string? Email);
 public record PromoteRequest(string? Reason);
 public record AccountStatusRequest(string? Status, string? Reason);
+public record AssistedResetRequest(string? VerificationMethod, string? Reference);
 
 [ApiController]
 [Route("api/v1/accounts")]
@@ -61,10 +62,10 @@ public class AccountsController(IAccountService accounts) : ControllerBase
     /// <summary>The temporary password appears in this response only (D57).</summary>
     [HttpPost("{publicUid}/reset")]
     [Authorize(Roles = $"{RoleKeys.SuperAdmin},{RoleKeys.Sphi}")]
-    public async Task<IActionResult> Reset(string publicUid, CancellationToken ct)
+    public async Task<IActionResult> Reset(string publicUid, AssistedResetRequest? request, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
-        var result = await accounts.ResetAsync(User.GetUserId(), publicUid, ct);
+        var result = await accounts.ResetAsync(User.GetUserId(), publicUid, request?.VerificationMethod, request?.Reference, ct);
         return result.Succeeded ? Ok(new { result.Value!.PublicUid, result.Value.RoleKey, result.Value.TemporaryPassword }) : ApiProblems.From(result);
     }
 

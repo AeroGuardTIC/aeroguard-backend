@@ -44,8 +44,10 @@ public interface IAccountService
     /// <summary>S06 D21/D22: SA for PHI/SPH (SPH disable HELD), SPH for its unit's PHIs. Disabling revokes every session.</summary>
     Task<ServiceResult<AccountRowDto>> SetStatusAsync(Guid actorId, string publicUid, string? status, string? reason, CancellationToken ct = default);
 
-    /// <summary>New one-time temporary password (shown once), sessions revoked, password-change popup on next sign-in.</summary>
-    Task<ServiceResult<CreatedAccount>> ResetAsync(Guid actorId, string publicUid, CancellationToken ct = default);
+    /// <summary>Assisted recovery (Abi 9 Dec, Decision 3; F-plan #3): after the officer has verified the person by phone or in
+    /// person, a new one-time temporary password (shown once), sessions revoked, password-change popup on next sign-in.
+    /// The verification method and the request reference are mandatory and audited with the acting officer.</summary>
+    Task<ServiceResult<CreatedAccount>> ResetAsync(Guid actorId, string publicUid, string? verificationMethod, string? reference, CancellationToken ct = default);
 
     /// <summary>SUPER_ADMIN only: account-security events, newest first. Never operational mission data.</summary>
     Task<ServiceResult<IReadOnlyList<AccountAuditDto>>> AuditAsync(Guid actorId, CancellationToken ct = default);

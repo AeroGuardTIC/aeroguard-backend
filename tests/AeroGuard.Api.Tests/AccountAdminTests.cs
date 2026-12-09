@@ -79,11 +79,21 @@ public class AccountAdminTests(AeroGuardApiFactory factory) : MediaTestBase(fact
     public async Task Reset_issues_a_one_time_temporary_password_and_the_old_one_stops_working()
     {
         await Factory.EnsureSeededAsync();
-        var sphi = await LoginAsync(await Factory.CreateUserAsync(RoleKeys.Sphi));
+        var sphiUser = await Factory.CreateUserAsync(RoleKeys.Sphi);
+        var sphiUid = sphiUser.PublicUid;
+        var sphi = await LoginAsync(sphiUser);
         var phiUser = await Factory.CreateUserAsync(RoleKeys.Phi);
         var phi = await LoginAsync(phiUser);
 
-        var reset = await SendAsync(sphi, HttpMethod.Post, $"/api/v1/accounts/{phiUser.PublicUid}/reset");
+        // Decision 3 / F-plan #3: no identity check recorded -> refused, and nothing changes.
+        var url = $"/api/v1/accounts/{phiUser.PublicUid}/reset";
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(sphi, HttpMethod.Post, url)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(sphi, HttpMethod.Post, url, new { verificationMethod = "EMAIL", reference = "REQ-1" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(sphi, HttpMethod.Post, url, new { verificationMethod = "PHONE", reference = "x" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(sphi, HttpMethod.Post, url, new { verificationMethod = "PHONE", reference = "REQ<script>" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(phi, HttpMethod.Get, "/api/v1/missions")).StatusCode); // still signed in
+
+        var reset = await SendAsync(sphi, HttpMethod.Post, url, new { verificationMethod = "phone", reference = "MOH-REQ/2026-12-09#7" });
         Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
         Assert.Contains("no-store", reset.Headers.CacheControl!.ToString());
         var temporary = (await reset.Content.ReadFromJsonAsync<CreatedAccountBody>())!.TemporaryPassword;
@@ -99,7 +109,16 @@ public class AccountAdminTests(AeroGuardApiFactory factory) : MediaTestBase(fact
         var audit = (await (await SendAsync(sa, HttpMethod.Get, "/api/v1/account-audit")).Content.ReadFromJsonAsync<List<AccountAuditDto>>())!;
         var row = Assert.Single(audit, a => a.TargetUid == phiUser.PublicUid && a.EventType == "ACCOUNT_RESET");
         Assert.DoesNotContain(temporary, row.Detail ?? "");
+        Assert.Contains("identity verified: PHONE; request ref: MOH-REQ/2026-12-09#7", row.Detail);
+        Assert.Equal(sphiUid, row.ActorUid);
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(sphi, HttpMethod.Get, "/api/v1/account-audit")).StatusCode);
+
+        // Not unrestricted: an SPHI cannot reset another SPHI or a Super Admin, even with a recorded identity check.
+        var body = new { verificationMethod = "IN_PERSON", reference = "REQ-2" };
+        var otherSphi = await Factory.CreateUserAsync(RoleKeys.Sphi);
+        var anyAdmin = await Factory.CreateUserAsync(RoleKeys.SuperAdmin);
+        Assert.NotEqual(HttpStatusCode.OK, (await SendAsync(sphi, HttpMethod.Post, $"/api/v1/accounts/{otherSphi.PublicUid}/reset", body)).StatusCode);
+        Assert.NotEqual(HttpStatusCode.OK, (await SendAsync(sphi, HttpMethod.Post, $"/api/v1/accounts/{anyAdmin.PublicUid}/reset", body)).StatusCode);
     }
 
     [Fact]
