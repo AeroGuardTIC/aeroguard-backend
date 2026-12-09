@@ -761,6 +761,9 @@ namespace AeroGuard.DataAccess.Data.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("nvarchar(30)");
 
+                    b.Property<DateTime?>("FileDeletedAtUtc")
+                        .HasColumnType("datetime2");
+
                     b.Property<Guid>("FlightId")
                         .HasColumnType("uniqueidentifier");
 
@@ -791,6 +794,16 @@ namespace AeroGuard.DataAccess.Data.Migrations
 
                     b.Property<DateTime?>("ProcessingUpdatedAtUtc")
                         .HasColumnType("datetime2");
+
+                    b.Property<string>("RemovalReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTime?>("RemovedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("RemovedByUserId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
@@ -832,6 +845,8 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.ToTable("MediaAssets", t =>
                         {
                             t.HasTrigger("TR_MediaAssets_ImmutableOriginal");
+
+                            t.HasTrigger("TR_MediaAssets_RemovalFinal");
                         });
 
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);

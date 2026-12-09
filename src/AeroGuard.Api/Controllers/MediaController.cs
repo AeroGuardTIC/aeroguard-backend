@@ -114,6 +114,13 @@ public class MediaController(IMediaService media, IOptions<MediaOptions> options
         return result.Succeeded ? Accepted(result.Value) : ApiProblems.From(result);
     }
 
+    [HttpPost("api/v1/media/{id:guid}/remove-duplicate")]
+    public async Task<IActionResult> RemoveDuplicate(Guid id, RemoveDuplicateCommand request, CancellationToken ct)
+    {
+        var result = await media.RemoveDuplicateAsync(User.GetUserId(), id, request, ct);
+        return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
+    }
+
     private IActionResult Stream(ServiceResult<MediaContent> result)
     {
         if (!result.Succeeded || result.Value is null)

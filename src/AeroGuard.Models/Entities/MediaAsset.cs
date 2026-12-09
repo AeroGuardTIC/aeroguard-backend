@@ -32,6 +32,13 @@ public class MediaAsset
     public DateTime? ProcessingUpdatedAtUtc { get; set; }
     public int ProcessingAttempts { get; set; }
 
+    // Migration #14 / R9 (DEC-B1): permanent removal of a same-flight byte-identical duplicate. The row stays as an
+    // immutable tombstone (never deleted); the file is deleted from active storage after commit (FileDeletedAtUtc).
+    public DateTime? RemovedAtUtc { get; set; }
+    public Guid? RemovedByUserId { get; set; }
+    public string? RemovalReason { get; set; }
+    public DateTime? FileDeletedAtUtc { get; set; }
+
     public byte[] RowVersion { get; set; } = [];
 }
 

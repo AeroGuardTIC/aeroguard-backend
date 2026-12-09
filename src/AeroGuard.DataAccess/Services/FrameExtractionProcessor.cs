@@ -34,7 +34,7 @@ DECLARE @claimed TABLE (Id uniqueidentifier);
 UPDATE TOP (1) dbo.MediaAssets WITH (UPDLOCK, READPAST)
 SET ProcessingState = 'Processing', ProcessingAttempts = ProcessingAttempts + 1, ProcessingUpdatedAtUtc = {now}
 OUTPUT inserted.Id INTO @claimed
-WHERE Kind = 'Video' AND ({onlyMediaId} IS NULL OR Id = {onlyMediaId})
+WHERE Kind = 'Video' AND RemovedAtUtc IS NULL AND ({onlyMediaId} IS NULL OR Id = {onlyMediaId})
   AND (ProcessingState = 'Pending' OR (ProcessingState = 'Processing' AND ProcessingUpdatedAtUtc < {staleBefore}));
 SELECT Id AS [Value] FROM @claimed;").ToListAsync(ct);
         if (claimed.Count == 0)

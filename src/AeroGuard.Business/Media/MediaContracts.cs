@@ -26,6 +26,8 @@ public interface IMediaService
 
     /// <summary>Re-queue a Failed/Blocked video for frame extraction (idempotent while Pending).</summary>
     Task<ServiceResult<MediaDto>> RequestExtractionAsync(Guid actorId, Guid mediaId, CancellationToken ct = default);
+    /// <summary>R9 / DEC-B1: permanently removes a same-flight byte-identical duplicate (never the original). Repeating it is safe.</summary>
+    Task<ServiceResult<DuplicateRemovalDto>> RemoveDuplicateAsync(Guid actorId, Guid mediaId, RemoveDuplicateCommand command, CancellationToken ct = default);
 }
 
 public class MediaOptions
@@ -38,3 +40,9 @@ public class MediaOptions
     /// <summary>One frame every 2 s of video (Thikal, 2026-11-19; was 5 s).</summary>
     public int FrameIntervalSeconds { get; set; } = 2;
 }
+
+/// <param name="Confirmation">Must be the word REMOVE, typed by the user.</param>
+public record RemoveDuplicateCommand(string? Reason, string? Confirmation);
+
+/// <param name="FileDeleted">False when the database removal committed but the file could not be deleted yet; repeating the request retries.</param>
+public record DuplicateRemovalDto(Guid MediaId, Guid OriginalMediaId, DateTime RemovedAtUtc, bool FileDeleted);
