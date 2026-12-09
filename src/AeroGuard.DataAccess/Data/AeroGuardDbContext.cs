@@ -192,7 +192,10 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
         // ---- BE-3: media intake and video frames ----
         builder.Entity<MediaAsset>(e =>
         {
-            e.ToTable(t => t.HasTrigger("TR_MediaAssets_ImmutableOriginal"));
+            e.ToTable(t => { t.HasTrigger("TR_MediaAssets_ImmutableOriginal"); t.HasTrigger("TR_MediaAssets_RemovalFinal"); });
+            // R9: a removed duplicate is invisible everywhere (lists, AI, review, dashboard, reports) except where IgnoreQueryFilters is explicit.
+            e.HasQueryFilter(x => x.RemovedAtUtc == null);
+            e.Property(x => x.RemovalReason).HasMaxLength(500);
             e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
             e.Property(x => x.ContentType).HasMaxLength(100).IsRequired();
             e.Property(x => x.OriginalFileName).HasMaxLength(255).IsRequired();
@@ -213,6 +216,7 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
         builder.Entity<VideoFrame>(e =>
         {
             e.ToTable(t => t.HasTrigger("TR_VideoFrames_Immutable"));
+            e.HasQueryFilter(x => MediaAssets.Any(a => a.Id == x.MediaAssetId)); // R9: frames of a removed video are hidden too
             e.Property(x => x.Sha256).HasMaxLength(32).IsFixedLength().IsRequired();
             e.Property(x => x.StorageKey).HasMaxLength(200).IsRequired();
             e.HasIndex(x => x.StorageKey).IsUnique();

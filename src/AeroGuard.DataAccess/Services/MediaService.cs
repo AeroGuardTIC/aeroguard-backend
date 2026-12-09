@@ -273,6 +273,107 @@ public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, 
         }
     }
 
+    // ---------------- R9 / DEC-B1: permanent duplicate removal (migration #14) ----------------
+
+    public const string RemoveConfirmation = "REMOVE";
+    internal const string DuplicateRemovedAction = "MEDIA_DUPLICATE_REMOVED";
+
+    public async Task<ServiceResult<DuplicateRemovalDto>> RemoveDuplicateAsync(Guid actorId, Guid mediaId, RemoveDuplicateCommand c, CancellationToken ct = default)
+    {
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (actor is null)
+            return Fail<DuplicateRemovalDto>(ServiceError.Forbidden);
+        // Removed rows are filtered everywhere; this lookup sees them so a repeated request is answered, not 404.
+        var target = await (from a in db.MediaAssets.IgnoreQueryFilters()
+                            join f in OperationalScope.VisibleFlights(db, actor) on a.FlightId equals f.Id
+                            join m in db.Missions on f.MissionId equals m.Id
+                            where a.Id == mediaId
+                            select new { Asset = a, Flight = f, Mission = m }).SingleOrDefaultAsync(ct);
+        if (target is null)
+            return Fail<DuplicateRemovalDto>(ServiceError.NotFound);
+        var (asset, flight, mission) = (target.Asset, target.Flight, target.Mission);
+        // Mission owner or supervising SPHI only (DEC-B1); editors and viewers cannot remove evidence.
+        if (!actor.IsSphi && mission.CreatedByUserId != actor.Id)
+            return Fail<DuplicateRemovalDto>(ServiceError.Forbidden);
+
+        // Canonical original: the earliest identical upload in the same flight (tie-break by Id), removed or not.
+        var original = await db.MediaAssets.IgnoreQueryFilters()
+            .Where(o => o.FlightId == asset.FlightId && o.Sha256 == asset.Sha256 && o.SizeBytes == asset.SizeBytes)
+            .OrderBy(o => o.UploadedAtUtc).ThenBy(o => o.Id).Select(o => o.Id).FirstAsync(ct);
+
+        if (asset.RemovedAtUtc is { } removedAt) // idempotent repeat: finish a file deletion that failed earlier
+            return ServiceResult<DuplicateRemovalDto>.Ok(new(asset.Id, original, removedAt, await DeleteRemovedFilesAsync(asset, ct)));
+
+        if (original == asset.Id)
+            return Fail<DuplicateRemovalDto>(ServiceError.InvalidState,
+                "This is the original upload (or has no byte-identical copy in this flight). Only a later duplicate can be removed.");
+        if (!string.Equals(c.Confirmation?.Trim(), RemoveConfirmation, StringComparison.Ordinal))
+            return Fail<DuplicateRemovalDto>(ServiceError.Validation, $"Type {RemoveConfirmation} to confirm the permanent removal.");
+        var reason = c.Reason?.Trim();
+        if (reason is null || reason.Length is < LocationRules.MinOverrideReason or > LocationRules.MaxOverrideReason || reason.Any(char.IsControl))
+            return Fail<DuplicateRemovalDto>(ServiceError.Validation, "reason must be 3 to 500 characters.");
+        // The same locks, in the same order, as report generation (mission counter row) and AI job creation (flight row):
+        // a job or report committed first is seen by the checks below, and one started later waits and then no longer sees the upload.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlAsync($"UPDATE dbo.MissionFlightCounters SET LastFlightNo = LastFlightNo WHERE MissionId = {mission.Id}", ct);
+        await db.Database.ExecuteSqlAsync($"SELECT Id FROM dbo.Flights WITH (UPDLOCK, HOLDLOCK) WHERE Id = {flight.Id}", ct);
+        var states = await (from f in db.Flights join m in db.Missions on f.MissionId equals m.Id where f.Id == flight.Id
+                            select new { Mission = m.State, Flight = f.State }).AsNoTracking().SingleAsync(ct);
+        if (states.Mission != MissionState.Active || !UploadableFlightStates.Contains(states.Flight))
+            return Fail<DuplicateRemovalDto>(ServiceError.InvalidState,
+                "Evidence can be removed only while the mission is Active and the flight is not yet Reviewed or Completed.");
+        // Any AI job (and so any detection, review, source review or dispute) on this upload or its frames blocks removal.
+        var frameIds = db.VideoFrames.IgnoreQueryFilters().Where(v => v.MediaAssetId == asset.Id).Select(v => (Guid?)v.Id);
+        if (await db.AiJobItems.AnyAsync(i => i.MediaAssetId == asset.Id || frameIds.Contains(i.VideoFrameId), ct))
+            return Fail<DuplicateRemovalDto>(ServiceError.InvalidState,
+                "This upload has AI analysis, so it may have reviews or disputes. It cannot be removed in this release.");
+        // A report generated after this upload may have included it, so the evidence must stay.
+        if (await db.InspectionReports.AnyAsync(r => r.MissionId == mission.Id && r.CreatedAtUtc >= asset.UploadedAtUtc, ct))
+            return Fail<DuplicateRemovalDto>(ServiceError.InvalidState,
+                "A report was generated after this upload and may include it. It cannot be removed.");
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        asset.RemovedAtUtc = now;
+        asset.RemovedByUserId = actor.Id;
+        asset.RemovalReason = reason;
+        db.OperationalAuditEvents.Add(new OperationalAuditEvent
+        {
+            OrganizationUnitId = mission.OrganizationUnitId, MissionId = mission.Id, FlightId = flight.Id,
+            Action = DuplicateRemovedAction, ActorUserId = actor.Id, OccurredAtUtc = now,
+            Detail = $"{asset.Id} duplicate of {original}: {reason}",
+        });
+        try
+        {
+            await db.SaveChangesAsync(ct); // RowVersion: a concurrent change wins and this request reports a conflict
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Fail<DuplicateRemovalDto>(ServiceError.Conflict, "The upload changed while it was being removed. Reload and try again.");
+        }
+        return ServiceResult<DuplicateRemovalDto>.Ok(new(asset.Id, original, now, await DeleteRemovedFilesAsync(asset, ct)));
+    }
+
+    /// <summary>Deletes the removed upload's file and its frame files from active storage; backups are untouched. False = retry later.</summary>
+    private async Task<bool> DeleteRemovedFilesAsync(MediaAsset asset, CancellationToken ct)
+    {
+        if (asset.FileDeletedAtUtc is not null)
+            return true;
+        try
+        {
+            foreach (var key in await db.VideoFrames.IgnoreQueryFilters().Where(v => v.MediaAssetId == asset.Id).Select(v => v.StorageKey).ToListAsync(ct))
+                storage.Delete(key);
+            storage.Delete(asset.StorageKey);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false; // the tombstone is committed; a repeated request finishes the deletion
+        }
+        asset.FileDeletedAtUtc = clock.GetUtcNow().UtcDateTime;
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
     private IQueryable<MediaAsset> VisibleMedia(OperationalActor actor) =>
         from a in db.MediaAssets join f in OperationalScope.VisibleFlights(db, actor) on a.FlightId equals f.Id select a;
 
