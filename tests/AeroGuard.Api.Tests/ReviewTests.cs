@@ -30,8 +30,8 @@ public class ReviewTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
         return new Arranged(owner, sphi, sphi2, flight, job.Id, detections[0].Id);
     }
 
-    private Task<HttpResponseMessage> ReviewAsync(Session s, long detectionId, string verdict, int expected, string? comment = null) =>
-        SendAsync(s, HttpMethod.Post, $"/api/v1/detections/{detectionId}/reviews", new { verdict, comment, expectedVersion = expected });
+    private Task<HttpResponseMessage> ReviewAsync(Session s, long detectionId, string verdict, int expected, string? comment = null, int? correctedClassId = null) =>
+        SendAsync(s, HttpMethod.Post, $"/api/v1/detections/{detectionId}/reviews", new { verdict, comment, expectedVersion = expected, correctedClassId });
 
     private static async Task<DetectionReviewsDto> Body(HttpResponseMessage r)
     {
@@ -101,7 +101,7 @@ public class ReviewTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
         Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
 
         // A new verdict that still conflicts (owner CORRECT vs SPHI WRONG_CLASS) reopens the resolved case.
-        var reopened = await Body(await ReviewAsync(a.Sphi, a.DetectionId, "WRONG_CLASS", 1, "looks like a bucket"));
+        var reopened = await Body(await ReviewAsync(a.Sphi, a.DetectionId, "WRONG_CLASS", 1, "looks like a bucket", correctedClassId: 1));
         Assert.Equal(("Open", null), (reopened.Dispute!.State, reopened.Dispute.EffectiveVerdict));
         var detail = (await (await SendAsync(a.Sphi2, HttpMethod.Get, $"/api/v1/review-disputes/{dispute.Id}")).Content.ReadFromJsonAsync<DisputeDto>())!;
         Assert.Equal(["Opened", "Resolved", "Reopened"], detail.History.Select(h => h.Action));
@@ -150,6 +150,45 @@ public class ReviewTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
             db.Database.ExecuteSqlAsync($"DELETE FROM dbo.DetectionReviews WHERE DetectionId = {a.DetectionId}"));
         Assert.Contains("append-only", delete.Message);
     }
+
+    [Fact]
+    public async Task R4b_wrong_class_records_a_structured_corrected_class_and_different_classes_open_a_dispute()
+    {
+        var a = await ArrangeAsync(); // MOCK detections are class 0
+        foreach (var (verdict, cls) in new (string, int?)[] { ("WRONG_CLASS", null), ("WRONG_CLASS", 9), ("WRONG_CLASS", 0), ("CORRECT", 1) })
+            Assert.Equal(HttpStatusCode.BadRequest, (await ReviewAsync(a.Owner, a.DetectionId, verdict, 0, "why", cls)).StatusCode);
+
+        var mine = await Body(await ReviewAsync(a.Owner, a.DetectionId, "WRONG_CLASS", 0, "standing water in a ditch", 1));
+        Assert.Equal((1, "Breeding Place"), (mine.Versions[0].CorrectedClassId, mine.Versions[0].CorrectedClassName));
+        Assert.Null(mine.Dispute); // one reviewer only
+
+        // D13.2 (a): both say WRONG_CLASS but name different classes -> dispute for an SPHI.
+        var sphi = await Body(await ReviewAsync(a.Sphi, a.DetectionId, "WRONG_CLASS", 0, "it is a tire", 3));
+        Assert.Equal("Open", sphi.Dispute!.State);
+
+        var dispute = (await (await SendAsync(a.Sphi2, HttpMethod.Get, $"/api/v1/review-disputes/{sphi.Dispute.Id}")).Content.ReadFromJsonAsync<DisputeDto>())!;
+        Assert.Equal(["Breeding Place", "Tire"], dispute.CurrentVerdicts.Select(v => v.CorrectedClassName!).Order());
+        Assert.Equal(0, dispute.ClassId);
+        var url = $"/api/v1/review-disputes/{dispute.Id}/resolution";
+        object Body2(string verdict, int? cls) => new { effectiveVerdict = verdict, reason = "Checked the frame", expectedVersion = dispute.Version, effectiveCorrectedClassId = cls };
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(a.Sphi2, HttpMethod.Post, url, Body2("WRONG_CLASS", null))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(a.Sphi2, HttpMethod.Post, url, Body2("CORRECT", 3))).StatusCode);
+
+        var resolved = await SendAsync(a.Sphi2, HttpMethod.Post, url, Body2("WRONG_CLASS", 3));
+        Assert.Equal(HttpStatusCode.OK, resolved.StatusCode);
+        var done = (await resolved.Content.ReadFromJsonAsync<DisputeDto>())!;
+        Assert.Equal(("WRONG_CLASS", "Tire", "Tire"), (done.EffectiveVerdict, done.EffectiveCorrectedClassName, done.History[^1].EffectiveCorrectedClassName));
+
+        // DB level: a corrected class on a non-WrongClass row, or an id without a name, is refused by CHECK constraints.
+        using var scope = Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DataAccess.Data.AeroGuardDbContext>();
+        foreach (var (verdict, name) in new[] { ("Correct", "Tire"), ("WrongClass", (string?)null) })
+        {
+            var ex = await Assert.ThrowsAsync<SqlException>(() => db.Database.ExecuteSqlAsync(
+                $"INSERT INTO dbo.DetectionReviews (DetectionId, ReviewerUserId, VersionNo, Verdict, CreatedAtUtc, CorrectedClassId, CorrectedClassName) SELECT TOP 1 DetectionId, ReviewerUserId, 99, {verdict}, SYSUTCDATETIME(), 3, {name} FROM dbo.DetectionReviews WHERE DetectionId = {a.DetectionId}"));
+            Assert.Contains("CK_DetectionReviews_CorrectedClass", ex.Message);
+        }
+    }
 }
 
 public class ReviewRuleTests
@@ -164,6 +203,16 @@ public class ReviewRuleTests
     [InlineData(new[] { DetectionVerdict.Correct }, false)]
     public void Only_correct_against_a_negative_verdict_conflicts(DetectionVerdict[] latest, bool conflict) =>
         Assert.Equal(conflict, ReviewRules.Conflicts(latest));
+
+    [Fact]
+    public void D13_2_different_corrected_classes_conflict_same_class_or_legacy_null_does_not()
+    {
+        var w = DetectionVerdict.WrongClass;
+        Assert.True(ReviewRules.Conflicts([(w, 1), (w, 3)]));
+        Assert.False(ReviewRules.Conflicts([(w, 1), (w, 1)]));
+        Assert.False(ReviewRules.Conflicts([(w, null), (w, 1)]));
+        Assert.True(ReviewRules.Conflicts([(DetectionVerdict.Correct, null), (w, 1)]));
+    }
 
     [Fact]
     public void Wire_names_round_trip_and_unknown_names_are_refused()

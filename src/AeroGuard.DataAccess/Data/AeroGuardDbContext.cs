@@ -296,9 +296,12 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             {
                 t.HasTrigger("TR_DetectionReviews_AppendOnly");
                 t.HasCheckConstraint("CK_DetectionReviews_VersionNo", "[VersionNo] >= 1");
+                // M-CC: a corrected class only on WrongClass, id and name together (D13).
+                t.HasCheckConstraint("CK_DetectionReviews_CorrectedClass", "([Verdict] = N'WrongClass' OR [CorrectedClassId] IS NULL) AND ([CorrectedClassId] IS NULL AND [CorrectedClassName] IS NULL OR [CorrectedClassId] IS NOT NULL AND [CorrectedClassName] IS NOT NULL)");
             });
             e.Property(x => x.Verdict).HasConversion<string>().HasMaxLength(20);
             e.Property(x => x.Comment).HasMaxLength(500);
+            e.Property(x => x.CorrectedClassName).HasMaxLength(64);
             // One version number per (detection, reviewer): concurrent saves of the same version collide here.
             e.HasIndex(x => new { x.DetectionId, x.ReviewerUserId, x.VersionNo }).IsUnique();
             e.HasOne<Detection>().WithMany().HasForeignKey(x => x.DetectionId).OnDelete(DeleteBehavior.Restrict);
@@ -325,9 +328,14 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
 
         builder.Entity<ReviewDispute>(e =>
         {
-            e.ToTable(t => { t.HasTrigger("TR_ReviewDisputes_NoDelete"); t.HasTrigger("TR_ReviewDisputes_Guard"); });
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_ReviewDisputes_NoDelete"); t.HasTrigger("TR_ReviewDisputes_Guard");
+                t.HasCheckConstraint("CK_ReviewDisputes_EffectiveCorrectedClass", "([EffectiveVerdict] = N'WrongClass' OR [EffectiveCorrectedClassId] IS NULL) AND ([EffectiveCorrectedClassId] IS NULL AND [EffectiveCorrectedClassName] IS NULL OR [EffectiveCorrectedClassId] IS NOT NULL AND [EffectiveCorrectedClassName] IS NOT NULL)");
+            });
             e.Property(x => x.State).HasConversion<string>().HasMaxLength(20);
             e.Property(x => x.EffectiveVerdict).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.EffectiveCorrectedClassName).HasMaxLength(64);
             e.Property(x => x.RowVersion).IsRowVersion();
             e.HasIndex(x => x.DetectionId).IsUnique();
             e.HasIndex(x => new { x.OrganizationUnitId, x.State });
@@ -339,9 +347,14 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
 
         builder.Entity<ReviewDisputeEvent>(e =>
         {
-            e.ToTable(t => t.HasTrigger("TR_ReviewDisputeEvents_AppendOnly"));
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_ReviewDisputeEvents_AppendOnly");
+                t.HasCheckConstraint("CK_ReviewDisputeEvents_EffectiveCorrectedClass", "([EffectiveVerdict] = N'WrongClass' OR [EffectiveCorrectedClassId] IS NULL) AND ([EffectiveCorrectedClassId] IS NULL AND [EffectiveCorrectedClassName] IS NULL OR [EffectiveCorrectedClassId] IS NOT NULL AND [EffectiveCorrectedClassName] IS NOT NULL)");
+            });
             e.Property(x => x.Action).HasConversion<string>().HasMaxLength(20);
             e.Property(x => x.EffectiveVerdict).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.EffectiveCorrectedClassName).HasMaxLength(64);
             e.Property(x => x.Reason).HasMaxLength(500);
             e.HasIndex(x => x.DisputeId);
             e.HasOne<ReviewDispute>().WithMany().HasForeignKey(x => x.DisputeId).OnDelete(DeleteBehavior.Restrict);

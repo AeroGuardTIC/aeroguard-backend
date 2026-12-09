@@ -44,6 +44,11 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
         var error = ReviewRules.Validate(verdict, request.Comment, request.ExpectedVersion);
         if (error is not null)
             return ServiceResult<DetectionReviewsDto>.Fail(ServiceError.Validation, error);
+        var aiClassId = await db.Detections.Where(d => d.Id == detectionId).Select(d => d.ClassId).SingleAsync(ct);
+        error = ReviewRules.ValidateCorrectedClass(verdict!.Value, request.CorrectedClassId, aiClassId);
+        if (error is not null)
+            return ServiceResult<DetectionReviewsDto>.Fail(ServiceError.Validation, error);
+        var corrected = request.CorrectedClassId is { } cid ? (Id: (int?)cid, Name: ReviewRules.ApprovedClasses[cid]) : (Id: null, Name: null);
         if (target.Mission.State != MissionState.Active)
             return ServiceResult<DetectionReviewsDto>.Fail(ServiceError.InvalidState, "Reviews can be recorded only while the mission is Active.");
 
@@ -61,12 +66,14 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
         {
             DetectionId = detectionId, ReviewerUserId = actor.Id, VersionNo = current + 1, Verdict = verdict!.Value,
             Comment = string.IsNullOrWhiteSpace(request.Comment) ? null : request.Comment.Trim(), CreatedAtUtc = now,
+            CorrectedClassId = corrected.Id, CorrectedClassName = corrected.Name,
         });
-        Audit(target.Mission, target.FlightId, "DETECTION_REVIEWED", actor.Id, $"{detectionId} v{current + 1} {ReviewRules.Wire(verdict.Value)}", now);
+        Audit(target.Mission, target.FlightId, "DETECTION_REVIEWED", actor.Id,
+            $"{detectionId} v{current + 1} {ReviewRules.Wire(verdict.Value)}" + (corrected.Id is null ? "" : $" -> {corrected.Id} {corrected.Name}"), now);
 
         // Latest verdict of every OTHER reviewer plus the caller's new one; one save keeps it all atomic.
-        var others = (await LatestVerdictsAsync([detectionId], ct)).Where(l => l.ReviewerUserId != actor.Id).Select(l => l.Verdict);
-        if (ReviewRules.Conflicts(others.Append(verdict.Value)))
+        var others = (await LatestVerdictsAsync([detectionId], ct)).Where(l => l.ReviewerUserId != actor.Id).Select(l => (l.Verdict, l.CorrectedClassId));
+        if (ReviewRules.Conflicts(others.Append((verdict.Value, corrected.Id))))
         {
             var dispute = await db.ReviewDisputes.SingleOrDefaultAsync(d => d.DetectionId == detectionId, ct);
             if (dispute is null)
@@ -86,6 +93,8 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
                 // A new conflicting verdict after a resolution reopens the case for an SPHI (S09 §09.7: CLARIFY).
                 dispute.State = ReviewDisputeState.Open;
                 dispute.EffectiveVerdict = null;
+                dispute.EffectiveCorrectedClassId = null;
+                dispute.EffectiveCorrectedClassName = null;
                 dispute.UpdatedAtUtc = now;
                 AddEvent(dispute.Id, ReviewDisputeAction.Reopened, null, null, actor.Id, now);
                 Audit(target.Mission, target.FlightId, "REVIEW_DISPUTE_REOPENED", actor.Id, $"{dispute.Id} detection={detectionId}", now);
@@ -154,6 +163,11 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
             return ServiceResult<DisputeDto>.Fail(ServiceError.Validation, $"reason must be 3 to {ReviewRules.MaxComment} characters.");
         if (!TryParseVersion(request.ExpectedVersion, out var expected))
             return ServiceResult<DisputeDto>.Fail(ServiceError.Validation, "expectedVersion is required.");
+        var aiClassId = await db.Detections.Where(d => d.Id == dispute.DetectionId).Select(d => d.ClassId).SingleAsync(ct);
+        var classError = ReviewRules.ValidateCorrectedClass(verdict.Value, request.EffectiveCorrectedClassId, aiClassId, "effectiveCorrectedClassId");
+        if (classError is not null)
+            return ServiceResult<DisputeDto>.Fail(ServiceError.Validation, classError);
+        var effectiveClass = request.EffectiveCorrectedClassId is { } ec ? ReviewRules.ApprovedClasses[ec] : null;
         var missionState = await db.Missions.Where(m => m.Id == dispute.MissionId).Select(m => m.State).SingleAsync(ct);
         if (missionState != MissionState.Active)
             return ServiceResult<DisputeDto>.Fail(ServiceError.InvalidState, "Disputes can be resolved only while the mission is Active.");
@@ -170,20 +184,22 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
         db.Entry(dispute).Property(d => d.RowVersion).OriginalValue = expected;
         dispute.State = ReviewDisputeState.Resolved;
         dispute.EffectiveVerdict = verdict;
+        dispute.EffectiveCorrectedClassId = request.EffectiveCorrectedClassId;
+        dispute.EffectiveCorrectedClassName = effectiveClass;
         dispute.UpdatedAtUtc = now;
-        AddEvent(dispute.Id, ReviewDisputeAction.Resolved, verdict, reason, actor.Id, now);
+        AddEvent(dispute.Id, ReviewDisputeAction.Resolved, verdict, reason, actor.Id, now, request.EffectiveCorrectedClassId, effectiveClass);
         db.OperationalAuditEvents.Add(new OperationalAuditEvent
         {
             OrganizationUnitId = dispute.OrganizationUnitId, MissionId = dispute.MissionId, FlightId = dispute.FlightId,
             Action = "REVIEW_DISPUTE_RESOLVED", ActorUserId = actor.Id, OccurredAtUtc = now,
-            Detail = $"{dispute.Id} effective={ReviewRules.Wire(verdict.Value)}",
+            Detail = $"{dispute.Id} effective={ReviewRules.Wire(verdict.Value)}" + (effectiveClass is null ? "" : $" -> {effectiveClass}"),
         });
         // The reviewers of the detection and the mission owner learn the outcome (D49 in-app).
         var info = await (from f in db.Flights join m in db.Missions on f.MissionId equals m.Id
                           where f.Id == dispute.FlightId select new { f.Code, m.CreatedByUserId }).SingleAsync(ct);
         var reviewers = await db.DetectionReviews.Where(r => r.DetectionId == dispute.DetectionId).Select(r => r.ReviewerUserId).Distinct().ToListAsync(ct);
         Notifier.Add(db, reviewers.Append(info.CreatedByUserId).Where(u => u != actor.Id), "REVIEW",
-            $"An SPHI resolved the review dispute on flight {info.Code}: {ReviewRules.Wire(verdict.Value)}.", $"/flights/{info.Code}/review", dispute.MissionId, now);
+            $"An SPHI resolved the review dispute on flight {info.Code}: {ReviewRules.Wire(verdict.Value)}{(effectiveClass is null ? "" : $" ({effectiveClass})")}.", $"/flights/{info.Code}/review", dispute.MissionId, now);
         try
         {
             await db.SaveChangesAsync(ct);
@@ -371,7 +387,7 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
         Notifier.Add(db, sphis, "REVIEW", $"{what} on flight {flightCode} (mission {target.Mission.Code}). Resolve it in the Work Center.",
             "/sphi/work-center", target.Mission.Id, now);
     }
-    private sealed record LatestVerdict(long DetectionId, Guid ReviewerUserId, DetectionVerdict Verdict);
+    private sealed record LatestVerdict(long DetectionId, Guid ReviewerUserId, DetectionVerdict Verdict, int? CorrectedClassId);
 
     private async Task<DetectionTarget?> FindDetectionAsync(OperationalActor actor, long detectionId, CancellationToken ct) =>
         await (from d in db.Detections
@@ -390,7 +406,7 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
         await db.DetectionReviews
             .Where(r => detectionIds.Contains(r.DetectionId)
                         && !db.DetectionReviews.Any(n => n.DetectionId == r.DetectionId && n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo))
-            .Select(r => new LatestVerdict(r.DetectionId, r.ReviewerUserId, r.Verdict)).ToListAsync(ct);
+            .Select(r => new LatestVerdict(r.DetectionId, r.ReviewerUserId, r.Verdict, r.CorrectedClassId)).ToListAsync(ct);
 
     private async Task<Dictionary<Guid, string>> UidsAsync(IEnumerable<Guid> userIds, CancellationToken ct)
     {
@@ -403,11 +419,13 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
         var list = reviews.ToList();
         return list.OrderBy(r => r.CreatedAtUtc).ThenBy(r => r.Id).Select(r => new ReviewVersionDto(
             uids.GetValueOrDefault(r.ReviewerUserId, "unknown"), r.VersionNo, ReviewRules.Wire(r.Verdict), r.Comment, r.CreatedAtUtc,
-            !list.Any(n => n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo), r.ReviewerUserId == actorId)).ToList();
+            !list.Any(n => n.ReviewerUserId == r.ReviewerUserId && n.VersionNo > r.VersionNo), r.ReviewerUserId == actorId,
+            r.CorrectedClassId, r.CorrectedClassName)).ToList();
     }
 
     private static DisputeSummaryDto Summary(ReviewDispute d) => new(d.Id, d.State.ToString(),
-        d.EffectiveVerdict is { } v ? ReviewRules.Wire(v) : null, d.OpenedAtUtc, d.UpdatedAtUtc, Convert.ToBase64String(d.RowVersion));
+        d.EffectiveVerdict is { } v ? ReviewRules.Wire(v) : null, d.OpenedAtUtc, d.UpdatedAtUtc, Convert.ToBase64String(d.RowVersion),
+        d.EffectiveCorrectedClassName);
 
     private async Task<List<DetectionReviewsDto>> SummariesAsync(Guid actorId, List<long> detectionIds, CancellationToken ct)
     {
@@ -456,15 +474,18 @@ public class ReviewService(AeroGuardDbContext db, TimeProvider clock, FlightProg
                 r.MediaAssetId, r.VideoFrameId, r.VideoId, r.Ts, r.Det.XMin, r.Det.YMin, r.Det.XMax, r.Det.YMax, r.ImageWidth ?? 0, r.ImageHeight ?? 0,
                 Versions(detReviews, actorId, uids).Where(x => x.IsCurrent).ToList(),
                 events.Where(e => e.DisputeId == id).Select(e => new DisputeEventDto(e.Action.ToString(),
-                    e.EffectiveVerdict is { } ev ? ReviewRules.Wire(ev) : null, e.Reason, uids.GetValueOrDefault(e.ActorUserId, "unknown"), e.OccurredAtUtc)).ToList(),
-                detReviews.Any(x => x.ReviewerUserId == actorId));
+                    e.EffectiveVerdict is { } ev ? ReviewRules.Wire(ev) : null, e.Reason, uids.GetValueOrDefault(e.ActorUserId, "unknown"), e.OccurredAtUtc,
+                    e.EffectiveCorrectedClassName)).ToList(),
+                detReviews.Any(x => x.ReviewerUserId == actorId), r.Det.ClassId, r.Dispute.EffectiveCorrectedClassName);
         }).ToList();
     }
 
-    private void AddEvent(Guid disputeId, ReviewDisputeAction action, DetectionVerdict? verdict, string? reason, Guid actorId, DateTime now) =>
+    private void AddEvent(Guid disputeId, ReviewDisputeAction action, DetectionVerdict? verdict, string? reason, Guid actorId, DateTime now,
+        int? correctedClassId = null, string? correctedClassName = null) =>
         db.ReviewDisputeEvents.Add(new ReviewDisputeEvent
         {
             DisputeId = disputeId, Action = action, EffectiveVerdict = verdict, Reason = reason, ActorUserId = actorId, OccurredAtUtc = now,
+            EffectiveCorrectedClassId = correctedClassId, EffectiveCorrectedClassName = correctedClassName,
         });
 
     private void Audit(Mission mission, Guid flightId, string action, Guid actorId, string detail, DateTime now) =>
