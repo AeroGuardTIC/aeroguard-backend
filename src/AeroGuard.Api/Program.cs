@@ -144,6 +144,13 @@ if (args.Contains("--seed"))
     return;
 }
 
+// F9 (Decision 7.2): offline Super Admin recovery from the server console, then exit. Real use needs Abi's written approval.
+if (args.Contains(SuperAdminRecoveryCommand.Flag))
+{
+    Environment.ExitCode = await SuperAdminRecoveryCommand.RunAsync(app.Services, args, Console.Out, Console.Error);
+    return;
+}
+
 app.UseSecurityHeaders(); // first, so error, 401 and health responses carry the headers too
 app.UseExceptionHandler();
 app.UseStatusCodePages();

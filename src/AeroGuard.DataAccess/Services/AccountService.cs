@@ -212,6 +212,54 @@ public class AccountService(
         return ServiceResult<CreatedAccount>.Ok(new CreatedAccount(target.Id, target.PublicUid, targetRole!, temporary));
     }
 
+    /// <summary>
+    /// F9 (Decision 7.2): offline Super Admin recovery, run only from the server console (no HTTP route).
+    /// Every real use needs Abi's written approval; its reference, the operator and the reason are audited.
+    /// </summary>
+    public async Task<ServiceResult<CreatedAccount>> RecoverSuperAdminOfflineAsync(
+        string publicUid, string? approvalRef, string? operatorName, string? reason, CancellationToken ct = default)
+    {
+        approvalRef = approvalRef?.Trim();
+        operatorName = operatorName?.Trim();
+        reason = reason?.Trim();
+        static bool Plain(string? s, int min, int max) =>
+            s is not null && s.Length >= min && s.Length <= max && s.All(c => char.IsAsciiLetterOrDigit(c) || " ._/#:,()-".Contains(c));
+        if (!Plain(approvalRef, 3, 64))
+            return ServiceResult<CreatedAccount>.Fail(ServiceError.Validation, "--approval-ref is required (3-64 letters, digits or . _ / # : , ( ) -).");
+        if (!Plain(operatorName, 2, 64))
+            return ServiceResult<CreatedAccount>.Fail(ServiceError.Validation, "--operator is required (2-64 letters, digits or . _ / # : , ( ) -).");
+        if (!Plain(reason, 3, 200))
+            return ServiceResult<CreatedAccount>.Fail(ServiceError.Validation, "--reason is required (3-200 letters, digits or . _ / # : , ( ) -).");
+
+        var target = await db.Users.SingleOrDefaultAsync(u => u.PublicUid == publicUid.Trim(), ct);
+        if (target is null || await RoleOfAsync(target.Id, ct) != RoleKeys.SuperAdmin)
+            return ServiceResult<CreatedAccount>.Fail(ServiceError.NotFound, "No Super Admin account has this UserID.");
+        if (target.AccountStatus != AccountStatus.Active)
+            return ServiceResult<CreatedAccount>.Fail(ServiceError.InvalidState, "The Super Admin account is not active; offline recovery does not re-enable accounts.");
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        var temporary = PasswordRules.GenerateTemporary();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Remove + add both rotate the security stamp, so every existing access token dies at its next request.
+        if (!(await users.RemovePasswordAsync(target)).Succeeded || !(await users.AddPasswordAsync(target, temporary)).Succeeded)
+            return await FailConflictAsync<CreatedAccount>(tx, ct);
+        target.MustChangePassword = true;
+        target.TemporaryPasswordExpiresAtUtc = now.Add(TemporaryPasswordLifetime);
+        target.LockoutEnd = null;
+        target.AccessFailedCount = 0;
+        if (!(await users.UpdateAsync(target)).Succeeded)
+            return await FailConflictAsync<CreatedAccount>(tx, ct);
+        await auth.RevokeSessionsAsync(target.Id, "SUPERADMIN_OFFLINE_RECOVERY", now, ct);
+        db.AccountSecurityEvents.Add(new AccountSecurityEvent
+        {
+            UserId = target.Id, ActorUserId = null, EventType = "SUPERADMIN_OFFLINE_RECOVERY", OccurredAtUtc = now,
+            Detail = $"approval: {approvalRef}; operator: {operatorName}; reason: {reason}", // <= 400 by the limits above
+        });
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ServiceResult<CreatedAccount>.Ok(new CreatedAccount(target.Id, target.PublicUid, RoleKeys.SuperAdmin, temporary));
+    }
+
     public async Task<ServiceResult<IReadOnlyList<AccountAuditDto>>> AuditAsync(Guid actorId, CancellationToken ct = default)
     {
         var actor = await ActiveActorAsync(actorId);
