@@ -91,7 +91,10 @@ public class AccountRecoveryTests(RecoveryApiFactory factory) : IClassFixture<Re
         var (uid, token) = ParseLink(mail, "reset-password");
         Assert.Equal(user.PublicUid, uid);
 
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(oldSession!.Request(HttpMethod.Get, "/api/v1/auth/me"))).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await ConfirmAsync(uid, token)).StatusCode);
+        // The old access token dies at once too (session check on every request), not only its refresh token.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(oldSession.Request(HttpMethod.Get, "/api/v1/auth/me"))).StatusCode);
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await Session.LoginAsync(client, user.PublicUid, user.Password)).Response.StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Session.LoginAsync(client, user.PublicUid, NewPassword)).Response.StatusCode);
