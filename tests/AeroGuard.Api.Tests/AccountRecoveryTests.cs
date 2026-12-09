@@ -234,7 +234,9 @@ public class AccountRecoveryTests(RecoveryApiFactory factory) : IClassFixture<Re
 
         var ok = await Correct(user.Password, fixedAddress);
         Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
-        Assert.Contains(fixedAddress, await ok.Content.ReadAsStringAsync());
+        var body = await ok.Content.ReadAsStringAsync();
+        Assert.Contains(fixedAddress, body);
+        Assert.Contains("\"emailVerified\":false", body);
 
         // The link sent to the mistyped address no longer verifies anything.
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/v1/auth/email/confirm", new { publicUid = uid, token = oldToken })).StatusCode);
@@ -242,6 +244,7 @@ public class AccountRecoveryTests(RecoveryApiFactory factory) : IClassFixture<Re
         await client.SendAsync(session.Request(HttpMethod.Post, "/api/v1/auth/email/verification"));
         var (_, token) = ParseLink(await factory.Mail.WaitForAsync(fixedAddress, "Verify"), "verify-email");
         Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync("/api/v1/auth/email/confirm", new { publicUid = uid, token })).StatusCode);
+        Assert.Contains("\"emailVerified\":true", await (await client.SendAsync(session.Request(HttpMethod.Get, "/api/v1/auth/me"))).Content.ReadAsStringAsync());
 
         // Once verified, the address cannot be changed on this path (needs pending-address storage, M-FP).
         Assert.Equal(HttpStatusCode.Conflict, (await Correct(user.Password, Gmail())).StatusCode);

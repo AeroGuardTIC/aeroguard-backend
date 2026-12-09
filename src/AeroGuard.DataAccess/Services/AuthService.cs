@@ -376,7 +376,7 @@ public class AuthService(
     }
 
     internal static UserProfile ToProfile(ApplicationUser user, string roleKey) =>
-        new(user.PublicUid, roleKey, user.FullName, user.AccountStatus.ToString().ToUpperInvariant(), user.MustChangePassword, user.Email);
+        new(user.PublicUid, roleKey, user.FullName, user.AccountStatus.ToString().ToUpperInvariant(), user.MustChangePassword, user.Email, user.EmailConfirmed);
 
     private bool TemporaryPasswordExpired(ApplicationUser user) =>
         user.TemporaryPasswordExpiresAtUtc is null || user.TemporaryPasswordExpiresAtUtc <= clock.GetUtcNow().UtcDateTime;
