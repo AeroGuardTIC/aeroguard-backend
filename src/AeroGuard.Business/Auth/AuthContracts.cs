@@ -8,7 +8,7 @@ public record FirstLoginCommand(string Identifier, string TemporaryPassword, str
 
 /// <param name="MustChangePassword">True while the account still has its temporary password: the session can only replace it.</param>
 /// <param name="Email">The account's own e-mail, if any (prefills the Gmail field of the password-change popup).</param>
-public record UserProfile(string PublicUid, string RoleKey, string DisplayName, string AccountStatus, bool MustChangePassword, string? Email);
+public record UserProfile(string PublicUid, string RoleKey, string DisplayName, string AccountStatus, bool MustChangePassword, string? Email, bool EmailVerified = false);
 
 /// <summary>Result of login/refresh. RefreshToken is raw and must only travel in the HttpOnly cookie.</summary>
 public record AuthTokens(
@@ -30,6 +30,10 @@ public interface IAuthService
 
     /// <summary>Profile &amp; Security: a normal account changes its own password (D56 rules), other sessions end, a new one opens.</summary>
     Task<ServiceResult<AuthTokens>> ChangeOwnPasswordAsync(Guid userId, string currentPassword, string newPassword, CancellationToken ct = default);
+
+    /// <summary>F-plan #8: the account corrects its own still-unverified address after re-proving the current password.
+    /// The address stays unverified. A verified address cannot be changed here (that needs pending-address storage).</summary>
+    Task<ServiceResult<UserProfile>> CorrectPendingEmailAsync(Guid userId, string currentPassword, string gmail, CancellationToken ct = default);
 
     Task<ServiceResult<UserProfile>> GetProfileAsync(Guid userId, CancellationToken ct = default);
 
