@@ -40,6 +40,7 @@ Assert-That ($c.catalog -and $c.catalog -notin $protected) "catalog '$($c.catalo
 $pattern = @{ REAL = '^AeroGuard_Real[A-Za-z0-9_]+$'; E2E = '^AeroGuard_E2E[A-Za-z0-9_]*$'; RECOVERY = '_PC2Check_' }[$Environment]
 Assert-That ($c.catalog -match $pattern) "catalog '$($c.catalog)' does not belong to environment $Environment ($pattern)"
 foreach ($k in @($c.backend.env.PSObject.Properties.Name)) { Assert-That ($k -notmatch '(?i)password|apikey|signingkey|secret|token|connectionstrings') "backend.env must not carry secrets or connection strings ($k); use the *File settings" }
+Assert-That (@($c.backend.env.PSObject.Properties.Name) -notcontains 'FrameExtraction__FfmpegPath') 'configure the FFmpeg executable in ffmpeg, not backend.env'
 $ports = [ordered]@{}; foreach ($s in 'photon', 'fastapi', 'backend', 'ui') { $k = if ($s -eq 'ui') { 'frontend' } else { $s }; if ($c.$k -and $c.$k.enabled) { $ports[$s] = [int]$c.ports.$s } }
 foreach ($s in $ports.Keys) { Assert-That ($ports[$s] -gt 1024 -and $ports[$s] -lt 65536) "invalid port for $s" }
 if ($ports.Contains('backend') -and $c.backend.run -ne 'dll') { Assert-That ($ports.backend -eq 5181) 'backend run=no-build uses launch profile http, which always binds 5181; use run=dll for any other port' }
@@ -94,7 +95,8 @@ function Invoke-Checks {
     }
     if ($c.photon.enabled) { foreach ($f in 'java', 'jar', 'dataDir') { Assert-That (Test-Path -LiteralPath $c.photon.$f) "photon.$f missing: $($c.photon.$f)" }; $r.photon = 'java, jar, data present' }
     if ($c.backend.enabled) {
-        Assert-That (Test-Path -LiteralPath $c.ffmpeg) "ffmpeg missing: $($c.ffmpeg)"
+        Assert-That ($c.ffmpeg -match '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') 'ffmpeg must be a fully qualified Windows path'
+        Assert-That (Test-Path -LiteralPath $c.ffmpeg -PathType Leaf) "ffmpeg executable file missing: $($c.ffmpeg)"
         if ($c.pmtiles) { Assert-That (Test-Path -LiteralPath $c.pmtiles) "pmtiles missing: $($c.pmtiles)" }
         Assert-That (Test-Path -LiteralPath $c.mediaRoot -PathType Container) "media root missing: $($c.mediaRoot)"
         foreach ($m in @($c.protectedMediaRoots)) { Assert-That (-not (Test-Same $c.mediaRoot $m)) "media root $($c.mediaRoot) is a protected media root" }
