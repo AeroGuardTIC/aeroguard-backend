@@ -42,7 +42,7 @@ internal static class AnalyticsPdf
             page.Margin(36);
             page.DefaultTextStyle(t => t.FontSize(10));
             if (mock)
-                page.Foreground().AlignCenter().AlignMiddle().Rotate(-30).Text("MOCK — SYNTHETIC AI OUTPUT").FontSize(40).FontColor(MockFg).Bold();
+                page.Foreground().AlignCenter().AlignMiddle().Rotate(-30).Text("MOCK — SYNTHETIC").FontSize(48).FontColor("#4DB42318").Bold();
             page.Header().Column(c =>
             {
                 c.Item().Text("AeroGuard — Mission analytics").FontSize(18).Bold().FontColor(Teal);

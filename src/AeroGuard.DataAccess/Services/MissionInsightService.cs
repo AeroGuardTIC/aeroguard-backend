@@ -39,6 +39,13 @@ public class MissionInsightService(AeroGuardDbContext db, Microsoft.Extensions.O
 
     public async Task<ServiceResult<AnalyticsPdfFile>> AnalyticsPdfAsync(Guid actorId, string missionCode, CancellationToken ct = default)
     {
+        var (mission, fail) = await VisibleAsync<AnalyticsPdfFile>(actorId, missionCode, ct);
+        if (fail is not null)
+            return fail;
+        // Same rule as Inspection generation (S06 §06.6 / RPT-G06, A07): Owner and supervising SPHI; Editor default-deny, Viewers only read.
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (!OperationalScope.CanManage(await OperationalScope.AccessAsync(db, actor!, mission!.Id, ct)))
+            return ServiceResult<AnalyticsPdfFile>.Fail(ServiceError.Forbidden);
         var analytics = await AnalyticsAsync(actorId, missionCode, ct);
         if (!analytics.Succeeded)
             return ServiceResult<AnalyticsPdfFile>.Fail(analytics.Error, analytics.Detail);
@@ -48,7 +55,6 @@ public class MissionInsightService(AeroGuardDbContext db, Microsoft.Extensions.O
         var sha = Reports.AnalyticsPdf.Sha256Hex(json);
         var now = DateTime.UtcNow;
         var uid = await db.Users.Where(u => u.Id == actorId).Select(u => u.PublicUid).SingleAsync(ct);
-        var mission = await db.Missions.AsNoTracking().SingleAsync(m => m.Code == a.MissionCode, ct);
         var pdf = Reports.AnalyticsPdf.Render(a, threshold, sha, now, uid);
         db.OperationalAuditEvents.Add(new OperationalAuditEvent
         {

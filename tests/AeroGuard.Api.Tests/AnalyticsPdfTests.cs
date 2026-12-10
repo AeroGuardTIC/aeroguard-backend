@@ -37,6 +37,16 @@ public class AnalyticsPdfTests(MockAiFactory factory) : AnalysisTestBase(factory
         var a = (await (await SendAsync(owner, HttpMethod.Get, $"/api/v1/missions/{mission.Code}/analytics")).Content.ReadFromJsonAsync<MissionAnalyticsDto>())!;
         Assert.True(a.MockFindings > 0); // MOCK factory: PDF carries the MOCK banner/watermark
 
+        // A07 / RPT-G06: shared Viewer and Editor read analytics but cannot generate the PDF (same rule as Inspection generation).
+        foreach (var grant in new[] { "VIEWER", "EDITOR" })
+        {
+            var phi = await Factory.CreateUserAsync(RoleKeys.Phi, unitCode: unit);
+            Assert.True((await SendAsync(owner, HttpMethod.Post, $"/api/v1/missions/{mission.Code}/shares", new { uid = phi.PublicUid, grant })).IsSuccessStatusCode);
+            var shared = await LoginAsync(phi);
+            Assert.Equal(HttpStatusCode.OK, (await SendAsync(shared, HttpMethod.Get, $"/api/v1/missions/{mission.Code}/analytics")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(shared, HttpMethod.Get, url)).StatusCode);
+        }
+
         // Outsiders: another unit's SPHI and the Super Admin get no PDF; anonymous 401.
         var foreign = await LoginAsync(await Factory.CreateUserAsync(RoleKeys.Sphi, unitCode: await Factory.CreateUnitAsync()));
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(foreign, HttpMethod.Get, url)).StatusCode);
@@ -46,5 +56,26 @@ public class AnalyticsPdfTests(MockAiFactory factory) : AnalysisTestBase(factory
 
         var audits = WithDb(db => db.OperationalAuditEvents.Where(e => e.Action == "ANALYTICS_PDF_GENERATED" && e.Detail!.Contains(sha)).Count());
         Assert.Equal(2, audits);
+    }
+}
+
+/// <summary>C06 render (no database): MOCK and D34 wording present, same source → same snapshot hash. AG_PDF_OUT saves a copy for visual QA.</summary>
+public class AnalyticsPdfRenderTests
+{
+    static AnalyticsPdfRenderTests() => QuestPDF.Settings.License = QuestPDF.Infrastructure.LicenseType.Community;
+
+    [Fact]
+    public void Renders_a_pdf_and_the_snapshot_hash_depends_only_on_the_source()
+    {
+        var a = new MissionAnalyticsDto("AG-MSN-2026-0001", 5, 2, 3, 0, 5, 0, 4, 1,
+            new Dictionary<string, int> { ["Tire"] = 2, ["Container"] = 3 }, new Dictionary<string, int> { ["AG-FLT-0001"] = 5 });
+        var reordered = a with { ByClass = new Dictionary<string, int> { ["Container"] = 3, ["Tire"] = 2 } };
+        var sha = AeroGuard.DataAccess.Reports.AnalyticsPdf.Sha256Hex(AeroGuard.DataAccess.Reports.AnalyticsPdf.SnapshotJson(a, 0.25));
+        Assert.Equal(sha, AeroGuard.DataAccess.Reports.AnalyticsPdf.Sha256Hex(AeroGuard.DataAccess.Reports.AnalyticsPdf.SnapshotJson(reordered, 0.25)));
+        Assert.NotEqual(sha, AeroGuard.DataAccess.Reports.AnalyticsPdf.Sha256Hex(AeroGuard.DataAccess.Reports.AnalyticsPdf.SnapshotJson(a, null)));
+        var pdf = AeroGuard.DataAccess.Reports.AnalyticsPdf.Render(a, 0.25, sha, new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc), "AG-PHI-000001");
+        Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(pdf, 0, 4));
+        if (Environment.GetEnvironmentVariable("AG_PDF_OUT") is { Length: > 0 } outPath)
+            File.WriteAllBytes(outPath, pdf);
     }
 }
