@@ -7,7 +7,7 @@ namespace AeroGuard.Business.Analysis;
 
 /// <summary>
 /// Output package of DH12 (Kayal's experimental Duplicate Handling and Video Highlights module), schema 0.1-experimental.
-/// Treated as supporting evidence only (the documented rule until Abi's DH12 scope text is on record): never counted in
+/// Treated as supporting evidence only (Abi's Decision E): never counted in
 /// FINAL readiness, blockers or report counts, never merged with the Step188 2 s frame detections. Events are candidate
 /// tracks, not confirmed objects or breeding sites.
 /// </summary>
@@ -72,10 +72,11 @@ public static class Dh12PackageReader
 
             if (!byPath.TryGetValue(ManifestPath, out var manifestEntry)) throw Fail("PACKAGE_MANIFEST_MISSING", $"{ManifestPath} is missing");
             var manifestSha = Sha(manifestEntry);
-            var listed = Json<List<ManifestItem>>(manifestEntry, ManifestPath);
+            var listed = Json<List<ManifestItem?>>(manifestEntry, ManifestPath);
             var sha = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in listed)
             {
+                if (item is null) throw Fail("PACKAGE_MALFORMED", "manifest contains an empty file record");
                 var p = SafePath(item.path ?? "");
                 if (!sha.TryAdd(p, (item.sha256 ?? "").ToLowerInvariant())) throw Fail("PACKAGE_MALFORMED", $"manifest lists {p} twice");
                 if (!byPath.TryGetValue(p, out var e)) throw Fail("PACKAGE_MISSING_FILE", $"{p} is listed but missing");
@@ -86,9 +87,10 @@ public static class Dh12PackageReader
 
             var doc = Json<EventsDoc>(Listed(byPath, sha, EventsPath), EventsPath);
             if (doc.schema_version != SupportedSchema) throw Fail("PACKAGE_SCHEMA_UNSUPPORTED", $"schema {doc.schema_version} is not {SupportedSchema}");
-            if (doc.model?.sha256 is not { Length: 64 } || doc.video is null || doc.summary is null || doc.configuration is null || doc.events is null)
-                throw Fail("PACKAGE_MALFORMED", $"{EventsPath} lacks model, video, summary, configuration or events");
-            if (Set(doc.summary.confirmed_breeding_sites) || Set(doc.summary.confirmed_unique_objects) || doc.events.Any(x => Set(x.confirmed_breeding_site)))
+            if (doc.model?.sha256 is not { Length: 64 } modelHash || !modelHash.All(Uri.IsHexDigit)
+                || doc.video is null || doc.summary is null || doc.configuration is null || doc.events is null)
+                throw Fail("PACKAGE_MALFORMED", $"{EventsPath} lacks a valid model hash, video, summary, configuration or events");
+            if (Set(doc.summary.confirmed_breeding_sites) || Set(doc.summary.confirmed_unique_objects) || doc.events.Any(x => Set(x?.confirmed_breeding_site)))
                 throw Fail("PACKAGE_CLAIMS_CONFIRMATION", "an AI package cannot confirm objects or breeding sites");
             var videoPath = SafePath(doc.video.path ?? "");
             if (!sha.TryGetValue(videoPath, out var videoSha) || videoSha != doc.video.sha256?.ToLowerInvariant())
@@ -103,7 +105,7 @@ public static class Dh12PackageReader
                 || doc.summary.unassigned_detections != unassigned.Count || doc.summary.highlight_events != doc.events.Count)
                 throw Fail("PACKAGE_INCONSISTENT", "the summary counts do not match the detections and events");
 
-            var events = doc.events.Select(x => ToEvent(x, sha, trackOf)).ToList();
+            var events = doc.events.Select(x => ToEvent(x ?? throw Fail("PACKAGE_MALFORMED", "package contains an empty event"), sha, trackOf)).ToList();
             if (events.Select(x => x.EventId).Distinct().Count() != events.Count) throw Fail("PACKAGE_INCONSISTENT", "an event ID repeats");
 
             return new Dh12Package(doc.schema_version!, manifestSha, doc.model.name, doc.model.version, doc.model.sha256.ToLowerInvariant(),
@@ -118,6 +120,8 @@ public static class Dh12PackageReader
         var id = x.event_id ?? "";
         if (id.Length == 0 || x.raw_detection_ids is null || x.representative_detection is null || x.evidence is null)
             throw Fail("PACKAGE_MALFORMED", $"event {id} lacks IDs, detections or evidence");
+        if (x.raw_detection_ids.Count != x.detection_count || x.raw_detection_ids.Distinct().Count() != x.detection_count)
+            throw Fail("PACKAGE_INCONSISTENT", $"event {id} does not list its declared number of distinct detections");
         if (x.raw_detection_ids.Any(r => !trackOf.TryGetValue(r, out var t) || t != x.track_id) || !x.raw_detection_ids.Contains(x.representative_detection.raw_detection_id))
             throw Fail("PACKAGE_INCONSISTENT", $"event {id} names a detection that is not associated with its track {x.track_id}");
         if (!(x.start_time_seconds <= x.seek_time_seconds && x.seek_time_seconds < x.end_time_seconds))
@@ -152,14 +156,21 @@ public static class Dh12PackageReader
                 rows.Add(new Dh12Detection(long.Parse(f[0], CultureInfo.InvariantCulture), int.Parse(f[1], CultureInfo.InvariantCulture),
                     int.Parse(f[2], CultureInfo.InvariantCulture), f[3], D(f[4]), D(f[5]), D(f[6]), D(f[7]), D(f[8]), D(f[9]), track));
             }
-            catch (FormatException) { throw Fail("PACKAGE_MALFORMED", $"{path} line {n} is malformed"); }
+            catch (Exception ex) when (ex is FormatException or OverflowException)
+            {
+                throw Fail("PACKAGE_MALFORMED", $"{path} line {n} is malformed");
+            }
         }
         return rows;
     }
 
     static bool Set(JsonElement? e) => e is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) };
 
-    static double D(string s) => double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture);
+    static double D(string s)
+    {
+        var value = double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture);
+        return double.IsFinite(value) ? value : throw new FormatException("Expected a finite detection value.");
+    }
 
     static ZipArchiveEntry Listed(Dictionary<string, ZipArchiveEntry> byPath, Dictionary<string, string> sha, string path) =>
         sha.ContainsKey(path) ? byPath[path] : throw Fail("PACKAGE_MISSING_FILE", $"{path} is missing");
@@ -193,7 +204,7 @@ public static class Dh12PackageReader
 
     // Wire shapes of schema 0.1-experimental, named exactly as Kayal's package writes them (snake_case).
     record ManifestItem(string? path, long bytes, string? sha256);
-    record EventsDoc(string? schema_version, ModelItem? model, VideoItem? video, SummaryItem? summary, ConfigItem? configuration, List<EventItem>? events);
+    record EventsDoc(string? schema_version, ModelItem? model, VideoItem? video, SummaryItem? summary, ConfigItem? configuration, List<EventItem?>? events);
     record ModelItem(string? name, string? version, string? sha256);
     record VideoItem(string? path, string? sha256, string? source_sha256, double fps, int frame_count, double duration_seconds);
     record SummaryItem(int raw_detections, int associated_detections, int unassigned_detections, int highlight_events,
