@@ -148,6 +148,87 @@ public class DuplicateRemovalTests(MockAiFactory factory) : AnalysisTestBase(fac
             Assert.False(removed && hasJob, $"seed {seed}: removed upload has AI work");
         }
     }
+
+    /// <summary>
+    /// Forces each execution order: the test holds the flight lock, queues the first request, waits until it is blocked,
+    /// queues the second, waits again, then releases. SQL Server grants the queued locks in order, so the first one wins.
+    /// </summary>
+    [Theory]
+    [InlineData(true, (byte)110)]
+    [InlineData(false, (byte)111)]
+    public async Task Each_execution_order_of_removal_and_AI_job_is_serialized(bool removalFirst, byte seed)
+    {
+        var (owner, _, flightCode, _, copy) = await ArrangeDuplicateAsync(seed);
+        Guid flightId;
+        string cs;
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AeroGuardDbContext>();
+            flightId = await db.Flights.Where(f => f.Code == flightCode).Select(f => f.Id).SingleAsync();
+            cs = db.Database.GetConnectionString()!;
+        }
+
+        await using var holder = new SqlConnection(cs);
+        await holder.OpenAsync();
+        await using var tx = holder.BeginTransaction();
+        await using (var lockCmd = new SqlCommand("SELECT Id FROM dbo.Flights WITH (UPDLOCK, HOLDLOCK) WHERE Id = @id", holder, tx))
+        {
+            lockCmd.Parameters.AddWithValue("@id", flightId);
+            await lockCmd.ExecuteNonQueryAsync();
+        }
+        int spid;
+        await using (var spidCmd = new SqlCommand("SELECT @@SPID", holder, tx)) spid = Convert.ToInt32(await spidCmd.ExecuteScalarAsync());
+
+        async Task WaitBlockedAsync(int expected)
+        {
+            await using var probe = new SqlConnection(cs);
+            await probe.OpenAsync();
+            for (var i = 0; i < 200; i++)
+            {
+                // A later waiter may report the earlier waiter as its blocker, so count the whole chain behind the holder.
+                await using var c = new SqlCommand("""
+                    WITH chain AS (
+                        SELECT session_id FROM sys.dm_exec_requests WHERE blocking_session_id = @s
+                        UNION ALL
+                        SELECT r.session_id FROM sys.dm_exec_requests r JOIN chain ON r.blocking_session_id = chain.session_id)
+                    SELECT COUNT(DISTINCT session_id) FROM chain
+                    """, probe);
+                c.Parameters.AddWithValue("@s", spid);
+                if (Convert.ToInt32(await c.ExecuteScalarAsync()) >= expected) return;
+                await Task.Delay(50);
+            }
+            Assert.Fail($"request {expected} never queued behind the held flight lock");
+        }
+
+        Task<HttpResponseMessage> StartRemoval() => SendAsync(owner, HttpMethod.Post, $"/api/v1/media/{copy.Id}/remove-duplicate", Remove());
+        Task<HttpResponseMessage> StartJob() => RunAiAsync(owner, flightCode, new { selectionMode = "SINGLE", mediaIds = new[] { copy.Id } });
+
+        var first = removalFirst ? StartRemoval() : StartJob();
+        await WaitBlockedAsync(1);
+        var second = removalFirst ? StartJob() : StartRemoval();
+        await WaitBlockedAsync(2);
+        await tx.RollbackAsync();
+        await Task.WhenAll(first, second);
+        var (removal, job) = removalFirst ? (first.Result, second.Result) : (second.Result, first.Result);
+
+        using var check = Factory.Services.CreateScope();
+        var cdb = check.ServiceProvider.GetRequiredService<AeroGuardDbContext>();
+        var removed = await cdb.MediaAssets.IgnoreQueryFilters().Where(m => m.Id == copy.Id).Select(m => m.RemovedAtUtc).SingleAsync() is not null;
+        var hasJob = await cdb.AiJobItems.AnyAsync(i => i.MediaAssetId == copy.Id);
+        if (removalFirst)
+        {
+            Assert.Equal(HttpStatusCode.OK, removal.StatusCode);
+            Assert.False(job.IsSuccessStatusCode, $"job: {job.StatusCode}");
+            Assert.True(removed); Assert.False(hasJob);
+        }
+        else
+        {
+            Assert.True(job.IsSuccessStatusCode, $"job: {job.StatusCode}");
+            Assert.False(removal.IsSuccessStatusCode, $"removal: {removal.StatusCode}");
+            Assert.Contains("AI analysis", await removal.Content.ReadAsStringAsync());
+            Assert.False(removed); Assert.True(hasJob);
+        }
+    }
 }
 
 /// <summary>R9: the tombstone commits even when the file delete fails, and repeating the request finishes the deletion.</summary>
