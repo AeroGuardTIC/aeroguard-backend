@@ -21,12 +21,16 @@ public record MissionAnalyticsDto(
     string MissionCode, int Findings, int Reviewed, int Pending, int Disputed, int MockFindings, int RealFindings,
     int SourcesAnalysed, int SourcesFailed, IReadOnlyDictionary<string, int> ByClass, IReadOnlyDictionary<string, int> ByFlight);
 
+public record AnalyticsPdfFile(byte[] Content, string FileName, string SnapshotSha256);
+
 /// <summary>CR-AUDIT-01 redacted, read-only mission activity row (allowlisted fields only; never Detail, hashes, paths or account events).</summary>
 public record MissionActivityDto(DateTime OccurredAtUtc, string Action, string ActorUid, string? FlightCode, string? Summary);
 
 public interface IMissionInsightService
 {
     Task<ServiceResult<MissionAnalyticsDto>> AnalyticsAsync(Guid actorId, string missionCode, CancellationToken ct = default);
+    /// <summary>C06: analytics PDF for the same readers as the analytics screen; audited with its source snapshot hash.</summary>
+    Task<ServiceResult<AnalyticsPdfFile>> AnalyticsPdfAsync(Guid actorId, string missionCode, CancellationToken ct = default);
     Task<ServiceResult<IReadOnlyList<MissionActivityDto>>> ActivityAsync(Guid actorId, string missionCode, CancellationToken ct = default);
 }
 
