@@ -492,20 +492,25 @@ internal static class InspectionPdf
     private static void FindingTable(ColumnDescriptor col, string title, string note, IReadOnlyList<ReportItem> items, Func<ReportItem, string> outcome, List<string>? empty = null)
     {
         if (items.Count == 0) { empty?.Add(title); return; }
-        col.Item().Element(Section).Text($"{title} ({items.Count})").Bold().FontSize(11).FontColor(Dark);
-        col.Item().Text(note).FontSize(8.5f).FontColor(Muted);
-        col.Item().Table(t =>
+        // Reserve space for the heading, note, header and first row before breaking a long table over later pages.
+        col.Item().EnsureSpace(105).Column(section =>
         {
-            t.ColumnsDefinition(c => { c.RelativeColumn(1.1f); c.RelativeColumn(1.6f); c.ConstantColumn(22); c.RelativeColumn(1.2f); c.ConstantColumn(30); c.ConstantColumn(34); c.RelativeColumn(2.6f); });
-            t.Header(h => { foreach (var x in new[] { "Flight", "Image/frame", "Box", "AI class", "Conf.", "Origin", "Human outcome" }) h.Cell().Background(Soft).Padding(2).Text(x).Bold().FontSize(7.5f); });
-            foreach (var x in items)
+            section.Spacing(3);
+            section.Item().Element(Section).Text($"{title} ({items.Count})").Bold().FontSize(11).FontColor(Dark);
+            section.Item().Text(note).FontSize(8.5f).FontColor(Muted);
+            section.Item().Table(t =>
             {
-                void Cell(string v) => t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(v).FontSize(8);
-                Cell(x.Flight); Cell(Label(x.Src)); Cell(x.D is null ? "-" : $"{x.No}");
-                Cell(x.D is null ? "(no AI box)" : ClassLabel(x.D.ClassName));
-                Cell(x.D is null ? "-" : x.D.Confidence.ToString("0.00", CultureInfo.InvariantCulture));
-                Cell(Origin(x.D?.Provenance ?? x.Src.Provenance)); Cell(outcome(x));
-            }
+                t.ColumnsDefinition(c => { c.RelativeColumn(1.1f); c.RelativeColumn(1.6f); c.ConstantColumn(22); c.RelativeColumn(1.2f); c.ConstantColumn(30); c.ConstantColumn(34); c.RelativeColumn(2.6f); });
+                t.Header(h => { foreach (var x in new[] { "Flight", "Image/frame", "Box", "AI class", "Conf.", "Origin", "Human outcome" }) h.Cell().Background(Soft).Padding(2).Text(x).Bold().FontSize(7.5f); });
+                foreach (var x in items)
+                {
+                    void Cell(string v) => t.Cell().BorderBottom(0.5f).BorderColor(Line).Padding(2).Text(v).FontSize(8);
+                    Cell(x.Flight); Cell(Label(x.Src)); Cell(x.D is null ? "-" : $"{x.No}");
+                    Cell(x.D is null ? "(no AI box)" : ClassLabel(x.D.ClassName));
+                    Cell(x.D is null ? "-" : x.D.Confidence.ToString("0.00", CultureInfo.InvariantCulture));
+                    Cell(Origin(x.D?.Provenance ?? x.Src.Provenance)); Cell(outcome(x));
+                }
+            });
         });
     }
 
