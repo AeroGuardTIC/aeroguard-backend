@@ -103,6 +103,8 @@ public class Dh12PackageTests
         { "PACKAGE_CLAIMS_CONFIRMATION", k => k.Doc["summary"]!["confirmed_breeding_sites"] = 1 },
         { "PACKAGE_INCONSISTENT", k => k.Doc["summary"]!["raw_detections"] = 4 },
         { "PACKAGE_INCONSISTENT", k => k.Event["raw_detection_ids"] = new JsonArray(0, 1) },   // 0 is unassigned
+        { "PACKAGE_INCONSISTENT", k => k.Event["raw_detection_ids"] = new JsonArray(1, 1) },
+        { "PACKAGE_INCONSISTENT", k => k.Event["detection_count"] = 99 },
         { "PACKAGE_INCONSISTENT", k => k.Event["track_id"] = 2 },                               // 1 and 2 belong to track 1
         { "PACKAGE_INCONSISTENT", k => k.Event["seek_time_seconds"] = 0.05 },                  // end is exclusive
         { "PACKAGE_INCONSISTENT", k => k.Doc["video"]!["sha256"] = new string('c', 64) },
@@ -110,6 +112,11 @@ public class Dh12PackageTests
         { "PACKAGE_MALFORMED", k => k.Files["data/unassigned_detections.csv"] = Encoding.UTF8.GetBytes(Header + "\n0,1,0,Artificial Container,0.3,50,50,70,70,0.0167,7,,,,,NO_CONFIRMED_TRACK\n") },
         { "PACKAGE_MALFORMED", k => k.Files["data/tracked_detections.csv"] = Encoding.UTF8.GetBytes(Header + "\n1,1,1,Breeding Place,0.6\n") },
         { "PACKAGE_MALFORMED", k => k.Files["highlight_events.json"] = Encoding.UTF8.GetBytes("{") },
+        { "PACKAGE_MALFORMED", k => k.Doc["events"] = new JsonArray((JsonNode?)null) },
+        { "PACKAGE_MALFORMED", k => k.AfterManifest = f => f["SHA256_Manifest.json"] = "[null]"u8.ToArray() },
+        { "PACKAGE_MALFORMED", k => k.Doc["model"]!["sha256"] = new string('z', 64) },
+        { "PACKAGE_MALFORMED", k => k.Files["data/unassigned_detections.csv"] = Encoding.UTF8.GetBytes(Header + "\n0,1,0,Artificial Container,Infinity,50,50,70,70,0.0167,,,,,,NO_CONFIRMED_TRACK\n") },
+        { "PACKAGE_MALFORMED", k => k.Files["data/unassigned_detections.csv"] = Encoding.UTF8.GetBytes(Header + "\n0,9000000000,0,Artificial Container,0.3,50,50,70,70,0.0167,,,,,,NO_CONFIRMED_TRACK\n") },
     };
 
     [Theory]
