@@ -18,4 +18,12 @@ public class ApplicationUser : IdentityUser<Guid>
     public bool MustChangePassword { get; set; }
     public DateTime? TemporaryPasswordExpiresAtUtc { get; set; }
     public DateTime CreatedAtUtc { get; set; }
+
+    /// <summary>
+    /// F4 (M16): a requested new address waiting for its confirmation link. Never used for sign-in, password reset or
+    /// recovery; it replaces Email only when the link sent to it is redeemed.
+    /// </summary>
+    public string? PendingEmail { get; set; }
+    public string? PendingNormalizedEmail { get; set; }
+    public DateTime? PendingEmailRequestedAtUtc { get; set; }
 }

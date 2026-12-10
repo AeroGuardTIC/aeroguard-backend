@@ -65,6 +65,7 @@ public static class DependencyInjection
         services.AddSingleton<IEmailOutbox>(sp => sp.GetRequiredService<EmailOutbox>());
         services.TryAddSingleton<IEmailSender, SmtpEmailSender>();
         services.AddScoped<IAccountRecoveryService, AccountRecoveryService>();
+        services.AddScoped<EmailOutboxLedger>();
 
         services.TryAddSingleton(TimeProvider.System);
         services.Configure<AuthOptions>(config.GetSection(AuthOptions.Section));
