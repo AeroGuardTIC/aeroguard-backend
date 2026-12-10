@@ -192,6 +192,18 @@ public class InspectionPdfRenderTests
     }
 
     [Fact]
+    public void Long_upload_filename_does_not_prevent_rendering_its_evidence_pair()
+    {
+        const InferenceProvenance origin = InferenceProvenance.Real;
+        var name = new string('W', 245) + ".png";
+        var source = Source(name, 640, 360, AnalysisAttemptState.Completed, origin,
+            [Det(origin, 14, 14, 80, reviews: [Rev("AG-FIXTURE-1", 1, DetectionVerdict.Correct)])]);
+        var flight = Flight("AG-M-FIXTURE-F01", "Reviewed", 1, [source]);
+
+        Assert.InRange(Render("long-evidence-caption", Snapshot("Long evidence filename", ReportKind.Draft, [flight])).Pages, 1, 4);
+    }
+
+    [Fact]
     public void R4b_corrected_class_text_uses_the_structured_class_and_the_SPHI_resolution_wins()
     {
         const InferenceProvenance R = InferenceProvenance.Real;

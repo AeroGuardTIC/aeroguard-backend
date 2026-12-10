@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text.Json;
 using AeroGuard.Api.Tests.Support;
 using AeroGuard.Business.Missions;
 using AeroGuard.Business.Reports;
@@ -74,6 +75,12 @@ public class ReportTests(MockAiFactory factory) : AnalysisTestBase(factory), ICl
         var bytes = await pdf.Content.ReadAsByteArrayAsync();
         Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
         Assert.Equal(d1.Sha256, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+        var output = Environment.GetEnvironmentVariable("AEROGUARD_PDF_PREVIEW_DIR");
+        if (!string.IsNullOrWhiteSpace(output))
+        {
+            Directory.CreateDirectory(output);
+            await File.WriteAllBytesAsync(Path.Combine(output, "api-draft.pdf"), bytes);
+        }
 
         // Every finding reviewed: MOCK is the only blocker left, and the backend still refuses FINAL (C-04 4.3).
         await ReviewAllAsync(owner, detections);
@@ -205,21 +212,23 @@ public class ReportFinalTests : AnalysisTestBase, IClassFixture<ScriptedAiFactor
         SendAsync(s, HttpMethod.Post, $"/api/v1/missions/{mission}/reports", new { kind });
 
     /// <summary>A mission owned by a <paramref name="role"/> of <paramref name="unit"/>, every REAL-labelled finding reviewed CORRECT.</summary>
-    private async Task<(Session Owner, MissionDto Mission)> ReviewedMissionAsync(string? unit = null, string role = RoleKeys.Phi)
+    private async Task<(Session Owner, MissionDto Mission)> ReviewedMissionAsync(string? unit = null, string role = RoleKeys.Phi, bool corrected = false)
     {
         var (owner, _, mission, flight) = await ArrangeFlightAsync(unit, role);
         await UploadPngAsync(owner, flight.Code, 111, 80, 60);
         var job = await CreateJobAsync(owner, flight.Code, All);
         await DrainAsync(job.Id);
         foreach (var d in await DetectionsAsync(owner, job.Id))
-            Assert.Equal(HttpStatusCode.OK, (await SendAsync(owner, HttpMethod.Post, $"/api/v1/detections/{d.Id}/reviews", new { verdict = "CORRECT", expectedVersion = 0 })).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await SendAsync(owner, HttpMethod.Post, $"/api/v1/detections/{d.Id}/reviews",
+                new { verdict = corrected ? "WRONG_CLASS" : "CORRECT", expectedVersion = 0,
+                    correctedClassId = corrected ? (int?)3 : null, comment = corrected ? "Synthetic tire correction" : null })).StatusCode);
         return (owner, mission);
     }
 
     [Fact]
     public async Task Reviewed_non_MOCK_evidence_reaches_FINAL_only_through_an_independent_SPHI_sign_off_and_an_empty_flight_blocks_it_again()
     {
-        var (owner, mission) = await ReviewedMissionAsync();
+        var (owner, mission) = await ReviewedMissionAsync(corrected: true);
         var ready = await ReadinessAsync(owner, mission.Code);
         Assert.Empty(ready.Blockers);
         Assert.Equal((false, false), (ready.CanSignOffFinal, ready.CanGenerateFinal)); // C-04 4.4: the PHI owner prepares only
@@ -234,6 +243,29 @@ public class ReportFinalTests : AnalysisTestBase, IClassFixture<ScriptedAiFactor
         Assert.Equal(HttpStatusCode.Created, final.StatusCode);
         var f = (await final.Content.ReadFromJsonAsync<ReportDto>())!;
         Assert.Equal(("FINAL", false, sphiUser.PublicUid), (f.Kind, f.ContainsMock, f.CreatedByPublicUid));
+        var report = WithDb(db => db.InspectionReports.Single(r => r.Id == f.Id));
+        using var manifest = JsonDocument.Parse(report.SourceJson);
+        var source = manifest.RootElement.GetProperty("flights")[0].GetProperty("sources")[0];
+        var mediaId = source.GetProperty("MediaId").GetGuid();
+        var mediaHash = WithDb(db => db.MediaAssets.Single(m => m.Id == mediaId).Sha256);
+        Assert.Equal(Convert.ToHexStringLower(mediaHash), source.GetProperty("FileSha256").GetString());
+        var finding = source.GetProperty("detections")[0];
+        Assert.Equal("WrongClass", finding.GetProperty("effective").GetString());
+        Assert.Equal("Tire", finding.GetProperty("reviews")[0].GetProperty("CorrectedClassName").GetString());
+        using var downloaded = await SendAsync(owner, HttpMethod.Get, $"/api/v1/reports/{f.Id}/pdf");
+        Assert.Equal(HttpStatusCode.OK, downloaded.StatusCode);
+        Assert.Equal("application/pdf", downloaded.Content.Headers.ContentType?.MediaType);
+        Assert.Equal($"AeroGuard-{f.Code}.pdf", downloaded.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
+        var pdf = await downloaded.Content.ReadAsByteArrayAsync();
+        Assert.StartsWith("%PDF-", System.Text.Encoding.ASCII.GetString(pdf, 0, 5));
+        Assert.Equal(report.Sha256, SHA256.HashData(pdf));
+        Assert.Equal(report.SizeBytes, pdf.LongLength);
+        var output = Environment.GetEnvironmentVariable("AEROGUARD_PDF_PREVIEW_DIR");
+        if (!string.IsNullOrWhiteSpace(output))
+        {
+            Directory.CreateDirectory(output);
+            await File.WriteAllBytesAsync(Path.Combine(output, "api-final.pdf"), pdf);
+        }
         // Traceable: the audit event names the signing SPHI and marks the sign-off.
         var audit = WithDb(db => db.OperationalAuditEvents.Where(e => e.Action == "INSPECTION_REPORT_GENERATED" && e.Detail!.StartsWith(f.Code + " FINAL"))
             .Select(e => new { e.ActorUserId, e.Detail }).Single());
