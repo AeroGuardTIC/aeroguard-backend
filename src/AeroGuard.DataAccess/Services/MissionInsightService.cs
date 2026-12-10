@@ -37,6 +37,34 @@ public class MissionInsightService(AeroGuardDbContext db, Microsoft.Extensions.O
             flights.ToDictionary(f => f.Code, f => rows.Count(r => r.Flight == f.Code))));
     }
 
+    public async Task<ServiceResult<AnalyticsPdfFile>> AnalyticsPdfAsync(Guid actorId, string missionCode, CancellationToken ct = default)
+    {
+        var (mission, fail) = await VisibleAsync<AnalyticsPdfFile>(actorId, missionCode, ct);
+        if (fail is not null)
+            return fail;
+        // Same rule as Inspection generation (S06 §06.6 / RPT-G06, A07): Owner and supervising SPHI; Editor default-deny, Viewers only read.
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        if (!OperationalScope.CanManage(await OperationalScope.AccessAsync(db, actor!, mission!.Id, ct)))
+            return ServiceResult<AnalyticsPdfFile>.Fail(ServiceError.Forbidden);
+        var analytics = await AnalyticsAsync(actorId, missionCode, ct);
+        if (!analytics.Succeeded)
+            return ServiceResult<AnalyticsPdfFile>.Fail(analytics.Error, analytics.Detail);
+        var a = analytics.Value!;
+        var threshold = ai.Value.ReviewConfidenceThreshold;
+        var json = Reports.AnalyticsPdf.SnapshotJson(a, threshold);
+        var sha = Reports.AnalyticsPdf.Sha256Hex(json);
+        var now = DateTime.UtcNow;
+        var uid = await db.Users.Where(u => u.Id == actorId).Select(u => u.PublicUid).SingleAsync(ct);
+        var pdf = Reports.AnalyticsPdf.Render(a, threshold, sha, now, uid);
+        db.OperationalAuditEvents.Add(new OperationalAuditEvent
+        {
+            OrganizationUnitId = mission.OrganizationUnitId, MissionId = mission.Id, ActorUserId = actorId, OccurredAtUtc = now,
+            Action = "ANALYTICS_PDF_GENERATED", Detail = $"{Reports.AnalyticsPdf.TemplateId}; snapshot sha256 {sha}",
+        });
+        await db.SaveChangesAsync(ct);
+        return ServiceResult<AnalyticsPdfFile>.Ok(new AnalyticsPdfFile(pdf, $"{a.MissionCode}-analytics.pdf", sha));
+    }
+
     public async Task<ServiceResult<IReadOnlyList<MissionActivityDto>>> ActivityAsync(Guid actorId, string missionCode, CancellationToken ct = default)
     {
         var (mission, fail) = await VisibleAsync<IReadOnlyList<MissionActivityDto>>(actorId, missionCode, ct);

@@ -32,6 +32,19 @@ public class MissionAccessController(IShareService shares, IMissionInsightServic
         return result.Succeeded ? NoContent() : ApiProblems.From(result.Error, result.Detail);
     }
 
+    /// <summary>C06: analytics PDF (same readers as analytics); X-Snapshot-Sha256 = hash of the source analytics.</summary>
+    [HttpGet("analytics/pdf")]
+    public async Task<IActionResult> AnalyticsPdf(string code, CancellationToken ct)
+    {
+        var result = await insights.AnalyticsPdfAsync(User.GetUserId(), code, ct);
+        if (!result.Succeeded || result.Value is null)
+            return ApiProblems.From(result.Error, result.Detail);
+        Response.Headers.CacheControl = "private, no-store";
+        Response.Headers.XContentTypeOptions = "nosniff";
+        Response.Headers["X-Snapshot-Sha256"] = result.Value.SnapshotSha256;
+        return File(result.Value.Content, "application/pdf", result.Value.FileName);
+    }
+
     [HttpGet("analytics")]
     public async Task<IActionResult> Analytics(string code, CancellationToken ct) => From(await insights.AnalyticsAsync(User.GetUserId(), code, ct));
 
