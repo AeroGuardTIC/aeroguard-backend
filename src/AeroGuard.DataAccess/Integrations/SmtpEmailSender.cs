@@ -51,13 +51,18 @@ public sealed class SmtpEmailSender(IOptions<EmailOptions> options, ILogger<Smtp
     }
 }
 
-/// <summary>In-memory queue between requests and the dispatch worker. shortcut: lost on restart; use a table if mail must survive restarts.</summary>
+/// <summary>
+/// In-memory queue between requests and the dispatch worker. Bodies carry one-time links, so they are never persisted;
+/// the EmailOutboxEntries ledger (F3) records each message's delivery state, and entries still queued at start-up are
+/// closed as LOST_ON_RESTART (the account holder asks again).
+/// </summary>
 public sealed class EmailOutbox : IEmailOutbox
 {
     private readonly Channel<EmailMessage> _queue = Channel.CreateBounded<EmailMessage>(
-        new BoundedChannelOptions(500) { FullMode = BoundedChannelFullMode.DropWrite });
+        new BoundedChannelOptions(500) { FullMode = BoundedChannelFullMode.Wait });
 
-    public void Enqueue(EmailMessage message) => _queue.Writer.TryWrite(message);
+    // Wait mode makes TryWrite report a full queue (DropWrite would claim success) so the ledger can say DROPPED.
+    public bool Enqueue(EmailMessage message) => _queue.Writer.TryWrite(message);
 
     public ChannelReader<EmailMessage> Reader => _queue.Reader;
 }

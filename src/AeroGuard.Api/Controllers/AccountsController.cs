@@ -12,6 +12,7 @@ public record CreatePhiRequest(string? FullName, string? Email);
 public record PromoteRequest(string? Reason);
 public record AccountStatusRequest(string? Status, string? Reason);
 public record AssistedResetRequest(string? VerificationMethod, string? Reference);
+public record OfficerEmailCorrectionRequest(string? Email, string? VerificationMethod, string? Reference);
 
 [ApiController]
 [Route("api/v1/accounts")]
@@ -67,6 +68,15 @@ public class AccountsController(IAccountService accounts) : ControllerBase
         Response.Headers.CacheControl = "no-store";
         var result = await accounts.ResetAsync(User.GetUserId(), publicUid, request?.VerificationMethod, request?.Reference, ct);
         return result.Succeeded ? Ok(new { result.Value!.PublicUid, result.Value.RoleKey, result.Value.TemporaryPassword }) : ApiProblems.From(result);
+    }
+
+    /// <summary>F-plan #8: officer-assisted correction of an unverified address. The address stays unverified.</summary>
+    [HttpPost("{publicUid}/email")]
+    [Authorize(Roles = $"{RoleKeys.SuperAdmin},{RoleKeys.Sphi}")]
+    public async Task<IActionResult> CorrectEmail(string publicUid, OfficerEmailCorrectionRequest? request, CancellationToken ct)
+    {
+        var result = await accounts.CorrectEmailAsync(User.GetUserId(), publicUid, request?.Email, request?.VerificationMethod, request?.Reference, ct);
+        return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
     }
 
     [HttpGet("/api/v1/account-audit")]

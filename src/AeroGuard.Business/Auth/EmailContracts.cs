@@ -3,7 +3,8 @@ using AeroGuard.Business.Common;
 namespace AeroGuard.Business.Auth;
 
 /// <summary>A plain-text e-mail. Bodies may carry one-time links, so they are never logged.</summary>
-public record EmailMessage(string To, string Subject, string TextBody);
+/// <param name="OutboxEntryId">F3: the metadata-only ledger row this message updates when it is sent or fails.</param>
+public record EmailMessage(string To, string Subject, string TextBody, long? OutboxEntryId = null);
 
 public enum EmailSendOutcome { Sent, Disabled, RecipientNotAllowed, Failed }
 
@@ -15,7 +16,8 @@ public interface IEmailSender
 /// <summary>Hands a message to background delivery so request timing never depends on SMTP (anti-enumeration).</summary>
 public interface IEmailOutbox
 {
-    void Enqueue(EmailMessage message);
+    /// <returns>False when the in-memory queue is full and the message was not accepted.</returns>
+    bool Enqueue(EmailMessage message);
 }
 
 /// <summary>
@@ -77,4 +79,11 @@ public interface IAccountRecoveryService
     Task<ServiceResult> ResetPasswordAsync(string publicUid, string token, string newPassword, CancellationToken ct = default);
     Task<ServiceResult> SendEmailVerificationAsync(Guid userId, CancellationToken ct = default);
     Task<ServiceResult> ConfirmEmailAsync(string publicUid, string token, CancellationToken ct = default);
+
+    /// <summary>F4: a verified account asks to move to a new address after re-proving its password. The new address is
+    /// stored as pending and gets a confirmation link; the current address keeps working and is told about the request.</summary>
+    Task<ServiceResult<UserProfile>> RequestEmailChangeAsync(Guid userId, string currentPassword, string email, CancellationToken ct = default);
+
+    /// <summary>F4: redeeming the link sent to the pending address makes it the verified address of the account.</summary>
+    Task<ServiceResult> ConfirmEmailChangeAsync(string publicUid, string token, CancellationToken ct = default);
 }
