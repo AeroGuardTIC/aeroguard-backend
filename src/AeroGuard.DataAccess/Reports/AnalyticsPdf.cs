@@ -10,10 +10,9 @@ using QuestPDF.Infrastructure;
 namespace AeroGuard.DataAccess.Reports;
 
 /// <summary>
-/// C06: one-mission analytics PDF, separate from the Inspection report. Rendered on demand from the same D66 analytics the
+/// C06: one-mission analytics PDF, separate from the Inspection report, stored as immutable versions (AnalyticsReports). Rendered from the same D66 analytics the
 /// screen shows; the canonical analytics JSON is hashed (SHA-256) and printed, so the same source always gives the same
 /// snapshot hash. Wording: AI findings are potential risks, never confirmed breeding sites. No storage keys or ids.
-/// shortcut: not stored; versioned storage needs a migration (held while migration PR #52 is open, DEC-A3).
 /// </summary>
 internal static class AnalyticsPdf
 {
@@ -32,7 +31,7 @@ internal static class AnalyticsPdf
 
     public static string Sha256Hex(string json) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
 
-    public static byte[] Render(MissionAnalyticsDto a, double? reviewThreshold, string snapshotSha, DateTime generatedAtUtc, string generatedByUid)
+    public static byte[] Render(MissionAnalyticsDto a, double? reviewThreshold, string snapshotSha, DateTime generatedAtUtc, string generatedByUid, string versionCode)
     {
         var mock = a.MockFindings > 0;
         var local = generatedAtUtc.Add(SriLanka).ToString("dd MMM yyyy, HH:mm", CultureInfo.InvariantCulture);
@@ -46,7 +45,7 @@ internal static class AnalyticsPdf
             page.Header().Column(c =>
             {
                 c.Item().Text("AeroGuard — Mission analytics").FontSize(18).Bold().FontColor(Teal);
-                c.Item().Text($"Mission {a.MissionCode} · generated {local} (Sri Lanka) by {generatedByUid}").FontColor(Muted);
+                c.Item().Text($"Mission {a.MissionCode} · version {versionCode} · generated {local} (Sri Lanka) by {generatedByUid}").FontColor(Muted);
                 c.Item().PaddingTop(4).Text("AI findings are POTENTIAL mosquito breeding risks. They are not confirmed breeding sites until verified by a PHI.").Italic();
             });
             page.Content().PaddingVertical(12).Column(c =>

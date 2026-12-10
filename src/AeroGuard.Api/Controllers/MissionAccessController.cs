@@ -32,17 +32,28 @@ public class MissionAccessController(IShareService shares, IMissionInsightServic
         return result.Succeeded ? NoContent() : ApiProblems.From(result.Error, result.Detail);
     }
 
-    /// <summary>C06: analytics PDF (same readers as analytics); X-Snapshot-Sha256 = hash of the source analytics.</summary>
-    [HttpGet("analytics/pdf")]
-    public async Task<IActionResult> AnalyticsPdf(string code, CancellationToken ct)
+    /// <summary>C06: store a new analytics PDF version (201), or return the latest one when the source is unchanged (200).</summary>
+    [HttpPost("analytics/reports")]
+    public async Task<IActionResult> GenerateAnalyticsReport(string code, CancellationToken ct)
     {
-        var result = await insights.AnalyticsPdfAsync(User.GetUserId(), code, ct);
+        var result = await insights.GenerateAnalyticsReportAsync(User.GetUserId(), code, ct);
+        if (!result.Succeeded || result.Value is null)
+            return ApiProblems.From(result.Error, result.Detail);
+        return result.Value.Created ? StatusCode(StatusCodes.Status201Created, result.Value.Report) : Ok(result.Value.Report);
+    }
+
+    [HttpGet("analytics/reports")]
+    public async Task<IActionResult> AnalyticsReports(string code, CancellationToken ct) => From(await insights.AnalyticsReportsAsync(User.GetUserId(), code, ct));
+
+    [HttpGet("analytics/reports/{versionNo:int}/pdf")]
+    public async Task<IActionResult> AnalyticsReportPdf(string code, int versionNo, CancellationToken ct)
+    {
+        var result = await insights.AnalyticsReportPdfAsync(User.GetUserId(), code, versionNo, ct);
         if (!result.Succeeded || result.Value is null)
             return ApiProblems.From(result.Error, result.Detail);
         Response.Headers.CacheControl = "private, no-store";
         Response.Headers.XContentTypeOptions = "nosniff";
-        Response.Headers["X-Snapshot-Sha256"] = result.Value.SnapshotSha256;
-        return File(result.Value.Content, "application/pdf", result.Value.FileName);
+        return File(result.Value.Content, result.Value.ContentType, result.Value.FileName);
     }
 
     [HttpGet("analytics")]
