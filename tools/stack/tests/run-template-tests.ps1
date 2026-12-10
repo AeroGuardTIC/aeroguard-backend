@@ -65,6 +65,9 @@ Invoke-Case 'T12-model-identity-mismatch' 'MODEL IDENTITY MISMATCH' (New-Cfg 't1
 Invoke-Case 'T13-service-source-changed' 'differs from the approved app_contract_v1.py' (New-Cfg 't13' { param($c) $c.fastapi.enabled = $true; $c.fastapi.appSha256 = '0' * 64 }) 'REAL' 'Check'
 Invoke-Case 'T14-protected-media-root' 'is a protected media root' (New-Cfg 't14' { param($c) $c.backend.enabled = $true; $c.protectedMediaRoots = @("$WorkDir\media") }) 'REAL' 'Check'
 Invoke-Case 'T15-catalog-unverifiable' 'cannot be verified' (New-Cfg 't15' { param($c) $c.backend.enabled = $true }) 'REAL' 'Check'
+Invoke-Case 'T15a-relative-ffmpeg' 'ffmpeg must be a fully qualified' (New-Cfg 't15a' { param($c) $c.backend.enabled = $true; $c.ffmpeg = '.\ffmpeg.exe' }) 'REAL' 'Check'
+Invoke-Case 'T15b-ffmpeg-directory' 'ffmpeg executable file missing' (New-Cfg 't15b' { param($c) $c.backend.enabled = $true; $c.ffmpeg = $WorkDir }) 'REAL' 'Check'
+Invoke-Case 'T15c-ffmpeg-path-override' 'configure the FFmpeg executable in ffmpeg' (New-Cfg 't15c' { param($c) $c.backend.env['FrameExtraction__FfmpegPath'] = 'ffmpeg.exe' }) 'REAL' 'Check'
 # start order + dry run (no DB: backend disabled)
 Invoke-Case 'T16-dryrun-order' '(?s)start photon -> fastapi.*DRY RUN: nothing started' (New-Cfg 't16' { param($c) $c.fastapi.enabled = $true }) 'REAL' 'Start' @('-DryRun')
 # ports and process ownership
