@@ -127,6 +127,7 @@ public static class DependencyInjection
         // Names/comments may use Sinhala/Tamil; no such font is embedded yet, so missing glyphs render blank instead of failing.
         QuestPDF.Settings.ThrowOnMissingTextGlyphs = false;
         services.AddScoped<AeroGuard.Business.Review.IReviewService, ReviewService>();
+        services.AddScoped<AeroGuard.Business.Review.IMissedRiskService, MissedRiskService>();
         services.AddScoped<AeroGuard.Business.Dashboard.IDashboardService, DashboardService>();
         services.AddScoped<DatabaseSeeder>();
         return services;

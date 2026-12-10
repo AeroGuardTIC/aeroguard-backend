@@ -12,7 +12,8 @@ public record ReadinessCounts(
     int Detections, int DetectionsResolved, int DetectionsNotReviewed, int DetectionsUnsure, int OpenDisputes,
     int MockDetections, int RealDetections, int MockSources,
     int NoBoxNotReviewed = 0, int NoBoxUnresolved = 0, int NoBoxMissedRisk = 0,
-    int BelowReviewThreshold = 0, double? ReviewThreshold = null);
+    int BelowReviewThreshold = 0, double? ReviewThreshold = null,
+    int MissedRiskRecorded = 0); // R4c (D12.2 a): active missed-risk records on images/frames WITH AI boxes; disclosure only
 
 public record ReadinessItem(string Code, string Text);
 
@@ -70,7 +71,12 @@ public static class ReportReadiness
         // D34: a test/demo review threshold is always disclosed, with how many raw boxes it hides (they stay stored unchanged).
         Disclose(c.ReviewThreshold is not null, "REVIEW_THRESHOLD", $"Test/demo review threshold {c.ReviewThreshold:0.00} is active (D34; not an approved operational threshold): " +
             $"{c.BelowReviewThreshold} raw AI box(es) below it are kept unchanged but are not findings and need no review.");
-        Disclose(c.NoBoxMissedRisk > 0, "MISSED_RISK", $"{c.NoBoxMissedRisk} image(s)/frame(s) without an AI box were marked by a reviewer as showing a potential risk the AI missed; they are listed in the flight sections.");
+        Disclose(c.NoBoxMissedRisk > 0 || c.MissedRiskRecorded > 0, "MISSED_RISK", (c.NoBoxMissedRisk, c.MissedRiskRecorded) switch
+        {
+            (> 0, 0) => $"{c.NoBoxMissedRisk} image(s)/frame(s) without an AI box were marked by a reviewer as showing a potential risk the AI missed; they are listed in the flight sections.",
+            (0, _) => $"{c.MissedRiskRecorded} potential risk(s) the AI missed were recorded by reviewers on image(s)/frame(s) that have other AI boxes (human-marked, not AI); they are listed in the flight sections.",
+            _ => $"{c.NoBoxMissedRisk} image(s)/frame(s) without an AI box were marked by a reviewer as showing a potential risk the AI missed, and {c.MissedRiskRecorded} more were recorded on image(s)/frame(s) that have other AI boxes (human-marked, not AI); all are listed in the flight sections.",
+        });
         return (blockers, disclosures);
     }
 

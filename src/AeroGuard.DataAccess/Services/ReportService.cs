@@ -197,7 +197,8 @@ public class ReportService(AeroGuardDbContext db, IMediaStorage storage, TimePro
             sources.Count(s => s.NoBox && s.Decisions.Count == 0),
             sources.Count(s => s.NoBox && s.Decisions.Count > 0 && s.SourceEffective is null),
             sources.Count(s => s.NoBox && s.SourceEffective == SourceVerdict.Incorrect),
-            sources.Sum(s => s.BelowThreshold), reviewThreshold);
+            sources.Sum(s => s.BelowThreshold), reviewThreshold,
+            sources.Sum(s => s.Missed.Count));
     }
 
     private static ReportReadinessDto Readiness(Mission m, ReadinessCounts c, IReadOnlyList<ReadinessItem> blockers, IReadOnlyList<ReadinessItem> disclosures, bool mayGenerate, bool maySignOff)

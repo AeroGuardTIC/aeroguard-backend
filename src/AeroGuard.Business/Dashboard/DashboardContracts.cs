@@ -29,7 +29,8 @@ public record DashboardMissionDto(string Code, string Name, string State);
 /// CurrentAiFindings = every box of the current run; RealDetections + MockDetections = the current boxes at or above
 /// ReviewThreshold (D34, test/demo only; null = no threshold), split by provenance; AiPotentialFindingsByClass = the REAL
 /// ones by the model's class label (never MOCK); ReviewOutcomes.Correct = human-accepted (WrongClass separate);
-/// MissedByAi = current no-box images/frames whose effective human verdict is INCORRECT (a risk the AI missed).
+/// MissedByAi = current no-box images/frames whose effective human verdict is INCORRECT (a risk the AI missed), plus
+/// R4c active missed-risk records on images/frames that have AI boxes.
 /// Raw detections (every stored box of every attempt) are audit-only and deliberately not on the dashboard.
 /// </summary>
 public record DashboardDto(

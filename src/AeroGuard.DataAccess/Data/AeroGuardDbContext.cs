@@ -31,6 +31,7 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
     public DbSet<Detection> Detections => Set<Detection>();
     public DbSet<DetectionReview> DetectionReviews => Set<DetectionReview>();
     public DbSet<SourceReview> SourceReviews => Set<SourceReview>();
+    public DbSet<MissedRiskRecord> MissedRiskRecords => Set<MissedRiskRecord>();
     public DbSet<ReviewDispute> ReviewDisputes => Set<ReviewDispute>();
     public DbSet<ReviewDisputeEvent> ReviewDisputeEvents => Set<ReviewDisputeEvent>();
     public DbSet<InspectionReport> InspectionReports => Set<InspectionReport>();
@@ -327,6 +328,28 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             e.Property(x => x.Comment).HasMaxLength(500);
             e.HasIndex(x => new { x.AttemptId, x.ReviewerUserId, x.VersionNo }).IsUnique();
             e.HasIndex(x => x.BatchId);
+            e.HasOne<AnalysisAttempt>().WithMany().HasForeignKey(x => x.AttemptId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ReviewerUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // R4c (D12, M-MR): missed-risk records on boxed sources, per-record version chains, append-only.
+        builder.Entity<MissedRiskRecord>(e =>
+        {
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_MissedRiskRecords_AppendOnly"); t.HasTrigger("TR_MissedRiskRecords_SameChain");
+                t.HasCheckConstraint("CK_MissedRiskRecords_VersionNo", "[VersionNo] >= 1");
+                t.HasCheckConstraint("CK_MissedRiskRecords_Comment", "LEN([Comment]) >= 3");
+                t.HasCheckConstraint("CK_MissedRiskRecords_RiskClass", "[RiskClass] IS NULL OR [RiskClass] IN (N'Artificial Container', N'Breeding Place', N'Drain-Inlet', N'Tire', N'OTHER')");
+                t.HasCheckConstraint("CK_MissedRiskRecords_Box",
+                    "([BoxXMin] IS NULL AND [BoxYMin] IS NULL AND [BoxXMax] IS NULL AND [BoxYMax] IS NULL) OR " +
+                    "([BoxXMin] >= 0 AND [BoxYMin] >= 0 AND [BoxXMax] > [BoxXMin] AND [BoxYMax] > [BoxYMin])");
+            });
+            e.Property(x => x.RiskClass).HasMaxLength(64);
+            e.Property(x => x.Comment).HasMaxLength(1000);
+            // One version number per record chain: concurrent edits of the same version collide here.
+            e.HasIndex(x => new { x.RecordKey, x.VersionNo }).IsUnique();
+            e.HasIndex(x => x.AttemptId);
             e.HasOne<AnalysisAttempt>().WithMany().HasForeignKey(x => x.AttemptId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ReviewerUserId).OnDelete(DeleteBehavior.Restrict);
         });
