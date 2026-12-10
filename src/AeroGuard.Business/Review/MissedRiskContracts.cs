@@ -16,10 +16,13 @@ public record MissedRiskVersionDto(int VersionNo, string? RiskClass, string Comm
 /// <summary>One record chain: its author, the current version and the full history (oldest first).</summary>
 public record MissedRiskRecordDto(Guid RecordKey, string ReviewerPublicUid, bool IsMine, MissedRiskVersionDto Current, IReadOnlyList<MissedRiskVersionDto> Versions);
 
-/// <summary>One boxed image/frame of a job (its current attempt) with every missed-risk record on it.</summary>
+/// <summary>
+/// One boxed image/frame of a job (its current attempt) with every missed-risk record on it. EarlierRuns = active records
+/// left on superseded runs of the same image/frame: a re-run does not carry them over (I-7.6), a reviewer re-confirms them.
+/// </summary>
 public record MissedRiskSourceDto(
     Guid AttemptId, Guid MediaId, Guid? FrameId, string MediaName, long? TimestampMs, int? ImageWidth, int? ImageHeight,
-    IReadOnlyList<MissedRiskRecordDto> Records);
+    IReadOnlyList<MissedRiskRecordDto> Records, IReadOnlyList<MissedRiskRecordDto>? EarlierRuns = null);
 
 public interface IMissedRiskService
 {

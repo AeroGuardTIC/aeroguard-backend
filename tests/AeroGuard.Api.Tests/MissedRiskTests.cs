@@ -104,6 +104,31 @@ public class MissedRiskTests : AnalysisTestBase, IClassFixture<ScriptedAiFactory
     }
 
     [Fact]
+    public async Task A_rerun_does_not_carry_a_record_over_but_offers_it_for_reconfirmation()
+    {
+        var (owner, _, mission, flight) = await ArrangeFlightAsync();
+        var media = await UploadPngAsync(owner, flight.Code, 92, BoxWidth, Height);
+        var first = await CreateJobAsync(owner, flight.Code, All);
+        await DrainAsync(first.Id);
+        var oldAttempt = Assert.Single(await ListAsync(owner, first.Id)).AttemptId;
+        await Body(await CreateAsync(owner, oldAttempt, "water in a drain, top right", "Drain-Inlet"));
+        Assert.Equal(1, (await ReadinessAsync(owner, mission.Code)).Counts.MissedRiskRecorded);
+
+        var rerun = await CreateJobAsync(owner, flight.Code, new { selectionMode = "SINGLE", mediaIds = new[] { media.Id } });
+        await DrainAsync(rerun.Id);
+        Assert.Empty(await ListAsync(owner, first.Id)); // the old run is superseded: no longer a target
+        var now = Assert.Single(await ListAsync(owner, rerun.Id));
+        Assert.Empty(now.Records);
+        var earlier = Assert.Single(now.EarlierRuns!);
+        Assert.Equal(("water in a drain, top right", "Drain-Inlet"), (earlier.Current.Comment, earlier.Current.RiskClass));
+        Assert.Equal(0, (await ReadinessAsync(owner, mission.Code)).Counts.MissedRiskRecorded); // not carried over
+
+        var copied = await Body(await CreateAsync(owner, now.AttemptId, earlier.Current.Comment, earlier.Current.RiskClass));
+        Assert.Single(copied.Records);
+        Assert.Equal(1, (await ReadinessAsync(owner, mission.Code)).Counts.MissedRiskRecorded);
+    }
+
+    [Fact]
     public async Task Input_is_validated_and_only_a_current_boxed_run_is_a_target()
     {
         var a = await ArrangeAsync();

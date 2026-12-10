@@ -147,17 +147,26 @@ public class MissedRiskService(AeroGuardDbContext db, TimeProvider clock, Micros
     {
         var ids = sources.Select(x => x.AttemptId!.Value).ToList();
         var rows = await db.MissedRiskRecords.AsNoTracking().Where(r => ids.Contains(r.AttemptId)).ToListAsync(ct);
-        var reviewerIds = rows.Select(r => r.ReviewerUserId).Distinct().ToList();
+        // Records on superseded runs of the same images/frames (a frame id, or an image's media id).
+        var units = sources.Select(x => x.FrameId ?? x.MediaId).ToList();
+        var earlier = await (from r in db.MissedRiskRecords
+                             join a in db.AnalysisAttempts on r.AttemptId equals a.Id
+                             join i in db.AiJobItems on a.JobItemId equals i.Id
+                             where !ids.Contains(r.AttemptId) && units.Contains(i.VideoFrameId ?? i.MediaAssetId!.Value)
+                             select new { Unit = i.VideoFrameId ?? i.MediaAssetId!.Value, Row = r }).AsNoTracking().ToListAsync(ct);
+        var reviewerIds = rows.Concat(earlier.Select(e => e.Row)).Select(r => r.ReviewerUserId).Distinct().ToList();
         var uids = await db.Users.Where(u => reviewerIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.PublicUid, ct);
+        List<MissedRiskRecordDto> Chains(IEnumerable<MissedRiskRecord> list) => list.GroupBy(r => r.RecordKey)
+            .Select(g =>
+            {
+                var versions = g.OrderBy(r => r.VersionNo).Select(Dto).ToList();
+                var first = g.First();
+                return new MissedRiskRecordDto(g.Key, uids.GetValueOrDefault(first.ReviewerUserId, "unknown"), first.ReviewerUserId == actorId, versions[^1], versions);
+            })
+            .OrderBy(r => r.Versions[0].CreatedAtUtc).ToList();
         return sources.Select(x => new MissedRiskSourceDto(x.AttemptId!.Value, x.MediaId, x.FrameId, x.Name, x.TimestampMs, x.Width, x.Height,
-            rows.Where(r => r.AttemptId == x.AttemptId).GroupBy(r => r.RecordKey)
-                .Select(g =>
-                {
-                    var versions = g.OrderBy(r => r.VersionNo).Select(Dto).ToList();
-                    var first = g.First();
-                    return new MissedRiskRecordDto(g.Key, uids.GetValueOrDefault(first.ReviewerUserId, "unknown"), first.ReviewerUserId == actorId, versions[^1], versions);
-                })
-                .OrderBy(r => r.Versions[0].CreatedAtUtc).ToList())).ToList();
+            Chains(rows.Where(r => r.AttemptId == x.AttemptId)),
+            Chains(earlier.Where(e => e.Unit == (x.FrameId ?? x.MediaId)).Select(e => e.Row)).Where(c => !c.Current.IsWithdrawn).ToList())).ToList();
     }
 
     private static MissedRiskVersionDto Dto(MissedRiskRecord r) => new(r.VersionNo, r.RiskClass, r.Comment, Box(r), r.IsWithdrawn, r.CreatedAtUtc);
