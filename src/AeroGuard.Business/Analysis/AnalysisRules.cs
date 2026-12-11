@@ -8,6 +8,18 @@ public static class AnalysisRules
     /// <summary>Pixel XYXY in the stored file's pixel grid, origin top-left, EXIF orientation not applied.</summary>
     public const string CoordinateFrame = "STORED_PIXEL_XYXY";
 
+    /// <summary>AI service image limits (Exp10 contract MAX_BYTES / MAX_PIXELS; AG-TL-AI-INTEGRATION-20261211-01 option a).</summary>
+    public const long AiMaxImageBytes = 12 * 1024 * 1024;
+    public const long AiMaxImagePixels = 16_000_000;
+
+    /// <summary>Null when the AI service accepts the image, otherwise a clear reason for the user.</summary>
+    public static string? AiImageLimitError(long sizeBytes, int width, int height) =>
+        sizeBytes > AiMaxImageBytes
+            ? $"The image is {sizeBytes:N0} bytes; AI analysis accepts images up to 12 MiB ({AiMaxImageBytes:N0} bytes)."
+            : (long)width * height > AiMaxImagePixels
+                ? $"The image is {width}x{height} ({(long)width * height / 1e6:0.##} MP); AI analysis accepts images up to 16 megapixels."
+                : null;
+
     /// <summary>Job aggregate from the latest attempt of every item.</summary>
     public static AnalysisJobState Aggregate(IReadOnlyCollection<AnalysisAttemptState> latest)
     {

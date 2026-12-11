@@ -1,4 +1,5 @@
 using AeroGuard.Business.Common;
+using AeroGuard.Business.Media;
 
 namespace AeroGuard.Business.Missions;
 
@@ -21,12 +22,24 @@ public record MissionAnalyticsDto(
     string MissionCode, int Findings, int Reviewed, int Pending, int Disputed, int MockFindings, int RealFindings,
     int SourcesAnalysed, int SourcesFailed, IReadOnlyDictionary<string, int> ByClass, IReadOnlyDictionary<string, int> ByFlight);
 
+/// <summary>C06: one stored analytics PDF version (hashes are lower-case hex).</summary>
+public record AnalyticsReportDto(string Code, int VersionNo, DateTime CreatedAtUtc, string CreatedByUid, string TemplateId,
+    string SnapshotSha256, string PdfSha256, long SizeBytes, bool ContainsMock);
+
+/// <summary>Created = false when the latest version already has the same source snapshot (no duplicate version).</summary>
+public record AnalyticsReportResult(AnalyticsReportDto Report, bool Created);
+
 /// <summary>CR-AUDIT-01 redacted, read-only mission activity row (allowlisted fields only; never Detail, hashes, paths or account events).</summary>
 public record MissionActivityDto(DateTime OccurredAtUtc, string Action, string ActorUid, string? FlightCode, string? Summary);
 
 public interface IMissionInsightService
 {
     Task<ServiceResult<MissionAnalyticsDto>> AnalyticsAsync(Guid actorId, string missionCode, CancellationToken ct = default);
+    /// <summary>C06: stores a new analytics PDF version (Owner/supervising SPHI only, as Inspection generation).</summary>
+    Task<ServiceResult<AnalyticsReportResult>> GenerateAnalyticsReportAsync(Guid actorId, string missionCode, CancellationToken ct = default);
+    /// <summary>C06: stored versions, newest first, for every analytics reader.</summary>
+    Task<ServiceResult<IReadOnlyList<AnalyticsReportDto>>> AnalyticsReportsAsync(Guid actorId, string missionCode, CancellationToken ct = default);
+    Task<ServiceResult<MediaContent>> AnalyticsReportPdfAsync(Guid actorId, string missionCode, int versionNo, CancellationToken ct = default);
     Task<ServiceResult<IReadOnlyList<MissionActivityDto>>> ActivityAsync(Guid actorId, string missionCode, CancellationToken ct = default);
 }
 

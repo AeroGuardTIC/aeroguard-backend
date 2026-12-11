@@ -58,6 +58,9 @@ public interface IAccountService
     /// <summary>SUPER_ADMIN only: account-security events, newest first. Never operational mission data.</summary>
     Task<ServiceResult<IReadOnlyList<AccountAuditDto>>> AuditAsync(Guid actorId, CancellationToken ct = default);
 
+    /// <summary>D22/D16/D24: a supervising SPHI of the PHI's current unit moves it to another unit with an active SPHI.</summary>
+    Task<ServiceResult<AccountRowDto>> TransferPhiAsync(Guid actorId, string publicUid, string? unitCode, string? reason, CancellationToken ct = default);
+
     /// <summary>F-plan #8: officer-assisted correction of a still-unverified address (identity check recorded; never verifies).</summary>
     Task<ServiceResult<AccountRowDto>> CorrectEmailAsync(Guid actorId, string publicUid, string? email,
         string? verificationMethod, string? reference, CancellationToken ct = default);

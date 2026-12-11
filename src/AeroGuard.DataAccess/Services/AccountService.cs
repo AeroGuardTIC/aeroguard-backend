@@ -125,7 +125,7 @@ public class AccountService(
     public async Task<ServiceResult<IReadOnlyList<OrgUnitDto>>> ListOrganizationUnitsAsync(Guid actorId, CancellationToken ct = default)
     {
         var actor = await ActiveActorAsync(actorId);
-        if (actor is null || await RoleOfAsync(actor.Id, ct) != RoleKeys.SuperAdmin)
+        if (actor is null || await RoleOfAsync(actor.Id, ct) is not (RoleKeys.SuperAdmin or RoleKeys.Sphi))
             return ServiceResult<IReadOnlyList<OrgUnitDto>>.Fail(ServiceError.Forbidden);
         return ServiceResult<IReadOnlyList<OrgUnitDto>>.Ok(await db.OrganizationUnits.AsNoTracking()
             .OrderBy(o => o.Code).Select(o => new OrgUnitDto(o.Code, o.Name)).ToListAsync(ct));
@@ -154,9 +154,10 @@ public class AccountService(
             return fail;
         if (target!.AccountStatus == wanted)
             return ServiceResult<AccountRowDto>.Fail(ServiceError.InvalidState, $"The account is already {wanted.Value.ToString().ToUpperInvariant()}.");
-        if (wanted == AccountStatus.Disabled && targetRole == RoleKeys.Sphi)
+        // D22: the unit's last active SPHI cannot be disabled while the unit still has active PHIs (transfer them first).
+        if (wanted == AccountStatus.Disabled && targetRole == RoleKeys.Sphi && await LastSupervisorWithActivePhisAsync(target, ct))
             return ServiceResult<AccountRowDto>.Fail(ServiceError.InvalidState,
-                "Disabling an SPHI is HELD (D22): their PHIs must be transferred first, and that workflow is not approved yet.");
+                "D22: this is the last active SPHI of the unit and it still has active PHIs. Transfer the PHIs to another unit first.");
 
         var now = clock.GetUtcNow().UtcDateTime;
         var oldStatus = target.AccountStatus;
@@ -374,6 +375,86 @@ public class AccountService(
         if (target.LockoutEnd is { } end && end.UtcDateTime > now)
             changes.Add(AuditValues.Safe("LockedOut", true, false));
         return changes;
+    }
+
+    /// <summary>
+    /// D22 / D16 / D24 (A10): a supervising SPHI of the PHI's CURRENT unit (the old supervisor, or a replacement SPHI of that
+    /// unit) moves the PHI to another unit that has an active SPHI. The SPHI's action with a recorded reason is the old-group
+    /// approval; Super Admin cannot do it (D24: no direct override). Missions, flights, reviews, reports and AI jobs keep their
+    /// original unit and creator (D16/D59); because operational visibility is always checked against the PHI's current unit,
+    /// the PHI loses old-group access at once. Its live grants on old-unit missions are revoked and its sessions end.
+    /// </summary>
+    public async Task<ServiceResult<AccountRowDto>> TransferPhiAsync(Guid actorId, string publicUid, string? unitCode, string? reason, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length is < 3 or > 300)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.Validation, "A reason of 3-300 characters is required.");
+        if (string.IsNullOrWhiteSpace(unitCode))
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.Validation, "Choose the unit the PHI moves to.");
+        var actor = await ActiveActorAsync(actorId);
+        var target = await FindByPublicUidAsync(publicUid, ct);
+        if (actor is null || target is null)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.NotFound);
+        var actorRole = await RoleOfAsync(actor.Id, ct);
+        if (actorRole != RoleKeys.Sphi)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.Forbidden, "Only a supervising SPHI of the PHI's current unit can transfer it (D16/D24).");
+        if (await RoleOfAsync(target.Id, ct) != RoleKeys.Phi || actor.OrganizationUnitId is null || actor.OrganizationUnitId != target.OrganizationUnitId)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.NotFound);
+        if (target.AccountStatus != AccountStatus.Active)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.InvalidState, "Only an active PHI can be transferred.");
+        var to = await db.OrganizationUnits.SingleOrDefaultAsync(o => o.Code == unitCode.Trim(), ct);
+        if (to is null)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.Validation, "Unknown organization unit.");
+        if (to.Id == target.OrganizationUnitId)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.Validation, "The PHI is already in this unit.");
+        if (!await ActiveSphiInUnitAsync(to.Id, null, ct))
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.InvalidState, "The new unit has no active SPHI to supervise the PHI.");
+
+        var from = await db.OrganizationUnits.Where(o => o.Id == target.OrganizationUnitId).Select(o => o.Code).SingleAsync(ct);
+        var now = clock.GetUtcNow().UtcDateTime;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        target.OrganizationUnitId = to.Id;
+        if (!(await users.UpdateAsync(target)).Succeeded)
+            return await FailConflictAsync<AccountRowDto>(tx, ct);
+        if (!(await users.UpdateSecurityStampAsync(target)).Succeeded)
+            return await FailConflictAsync<AccountRowDto>(tx, ct);
+        await auth.RevokeSessionsAsync(target.Id, "PHI_TRANSFERRED", now, ct);
+        // Old-unit grants would be dormant anyway (visibility needs the current unit); revoke them so they never revive.
+        var revoked = await (from s in db.MissionShares
+                             join m in db.Missions on s.MissionId equals m.Id
+                             where s.UserId == target.Id && s.RevokedAtUtc == null && m.OrganizationUnitId != to.Id
+                             select s).ToListAsync(ct);
+        foreach (var s in revoked)
+        {
+            s.RevokedAtUtc = now;
+            s.RevokedByUserId = actor.Id;
+        }
+        db.AccountSecurityEvents.Add(new AccountSecurityEvent
+        {
+            UserId = target.Id, ActorUserId = actor.Id, EventType = "PHI_TRANSFERRED", OccurredAtUtc = now,
+            Detail = $"{from} -> {to.Code}; grants revoked: {revoked.Count}; reason: {reason.Trim()}",
+            FieldChanges = [AuditValues.Safe("OrganizationUnit", from, to.Code)], // F10 field-level audit (M16)
+        });
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ServiceResult<AccountRowDto>.Ok((await RowsAsync(null, target.Id, ct)).Single());
+    }
+
+    private Task<bool> ActiveSphiInUnitAsync(Guid unitId, Guid? except, CancellationToken ct) =>
+        (from u in db.Users
+         join ur in db.UserRoles on u.Id equals ur.UserId
+         join r in db.Roles on ur.RoleId equals r.Id
+         where r.Name == RoleKeys.Sphi && u.OrganizationUnitId == unitId && u.AccountStatus == AccountStatus.Active && u.Id != except
+         select u.Id).AnyAsync(ct);
+
+    private async Task<bool> LastSupervisorWithActivePhisAsync(ApplicationUser sphi, CancellationToken ct)
+    {
+        if (sphi.OrganizationUnitId is not { } unit || await ActiveSphiInUnitAsync(unit, sphi.Id, ct))
+            return false;
+        return await (from u in db.Users
+                      join ur in db.UserRoles on u.Id equals ur.UserId
+                      join r in db.Roles on ur.RoleId equals r.Id
+                      where r.Name == RoleKeys.Phi && u.OrganizationUnitId == unit && u.AccountStatus == AccountStatus.Active
+                      select u.Id).AnyAsync(ct);
     }
 
     /// <summary>
