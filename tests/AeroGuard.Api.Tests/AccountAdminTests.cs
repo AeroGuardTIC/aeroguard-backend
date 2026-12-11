@@ -59,9 +59,12 @@ public class AccountAdminTests(AeroGuardApiFactory factory) : MediaTestBase(fact
         Assert.Equal(HttpStatusCode.OK, (await StatusAsync(sa, phiUser.PublicUid, "ACTIVE", "Access restored after review")).StatusCode);
         Assert.NotNull((await Session.LoginAsync(Client, phiUser.PublicUid, phiUser.Password)).Session);
 
-        // D22: SPHI deactivation stays HELD; SA never manages another SA (S06 §06.2).
+        // D22: the last active SPHI of a unit with active PHIs cannot be disabled; SA never manages another SA (S06 §06.2).
         var sphiUser = await Factory.CreateUserAsync(RoleKeys.Sphi);
-        var held = await StatusAsync(sa, sphiUser.PublicUid, "DISABLED");
+        var heldUnit = await Factory.CreateUnitAsync();
+        var lastSphi = await Factory.CreateUserAsync(RoleKeys.Sphi, unitCode: heldUnit);
+        await Factory.CreateUserAsync(RoleKeys.Phi, unitCode: heldUnit);
+        var held = await StatusAsync(sa, lastSphi.PublicUid, "DISABLED");
         Assert.Equal(HttpStatusCode.Conflict, held.StatusCode);
         Assert.Equal("INVALID_STATE", await CodeAsync(held));
         var otherSa = await Factory.CreateUserAsync(RoleKeys.SuperAdmin);
@@ -152,8 +155,9 @@ public class AccountAdminTests(AeroGuardApiFactory factory) : MediaTestBase(fact
         using (var doc = System.Text.Json.JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
             Assert.All(doc.RootElement.EnumerateArray(), e => Assert.Equal(new[] { "code", "name" }, e.EnumerateObject().Select(p => p.Name).Order()));
 
-        foreach (var role in new[] { RoleKeys.Sphi, RoleKeys.Phi })
-            Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(await LoginAsync(await Factory.CreateUserAsync(role)), HttpMethod.Get, "/api/v1/org-units")).StatusCode);
+        // D22: an SPHI reads the units too (target of a PHI transfer); a PHI never does.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(await LoginAsync(await Factory.CreateUserAsync(RoleKeys.Sphi)), HttpMethod.Get, "/api/v1/org-units")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(await LoginAsync(await Factory.CreateUserAsync(RoleKeys.Phi)), HttpMethod.Get, "/api/v1/org-units")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client.GetAsync("/api/v1/org-units")).StatusCode);
 
         // Listing changes nothing on creation: an unknown code is still a 400.
