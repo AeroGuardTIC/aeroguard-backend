@@ -34,8 +34,10 @@ public class MediaOptions
 {
     public const string Section = "Media";
 
-    /// <summary>D27 single-image limit. 25 MB taken as 25,000,000 bytes (decimal vs binary is OPS-G04 CLARIFY).</summary>
-    public long MaxImageBytes { get; set; } = 25_000_000;
+    /// <summary>Single-image limit = the AI service limit, 12 MiB (AG-TL-AI-INTEGRATION-20261211-01 option a; was D27 25 MB).</summary>
+    public long MaxImageBytes { get; set; } = Analysis.AnalysisRules.AiMaxImageBytes;
+    /// <summary>Image resolution limit = the AI service limit, 16 megapixels (width x height of the stored pixels).</summary>
+    public long MaxImagePixels { get; set; } = Analysis.AnalysisRules.AiMaxImagePixels;
     public long MaxVideoBytes { get; set; } = 2_000_000_000;
     /// <summary>One frame every 2 s of video (Thikal, 2026-11-19; was 5 s).</summary>
     public int FrameIntervalSeconds { get; set; } = 2;
