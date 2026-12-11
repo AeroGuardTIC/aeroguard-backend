@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using AeroGuard.Business.Accounts;
+using AeroGuard.Business.Auth;
 using AeroGuard.Business.Common;
 using AeroGuard.Business.Security;
 using AeroGuard.DataAccess.Data;
@@ -17,7 +18,8 @@ public class AccountService(
     AeroGuardDbContext db,
     UserManager<ApplicationUser> users,
     AuthService auth,
-    TimeProvider clock) : IAccountService
+    TimeProvider clock,
+    IEmailVerificationGate verificationGate) : IAccountService
 {
     private static readonly TimeSpan TemporaryPasswordLifetime = TimeSpan.FromHours(72);
 
@@ -197,6 +199,11 @@ public class AccountService(
         var (target, targetRole, fail) = await ManageableAsync<CreatedAccount>(actorId, publicUid, ct);
         if (fail is not null)
             return fail;
+        // Decision 5 (b), Abi 11 Dec 2026: an officer whose own e-mail is unverified cannot reset another account.
+        // Read from the database (never the token) and with no automatic exception; switched on with the I-F4 gate.
+        if (verificationGate.Active && !await db.Users.Where(u => u.Id == actorId).Select(u => u.EmailConfirmed).SingleAsync(ct))
+            return ServiceResult<CreatedAccount>.Fail(ServiceError.Forbidden,
+                "Verify your own e-mail address before resetting another account's password.");
 
         var now = clock.GetUtcNow().UtcDateTime;
         var temporary = PasswordRules.GenerateTemporary();

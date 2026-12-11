@@ -179,6 +179,7 @@ if (allowedOrigins.Length > 0)
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UsePasswordChangeGate(); // temporary-password sessions can only replace the password
+app.UseEmailVerificationGate(); // I-F4: off unless EmailVerificationGate:Enabled and Smtp delivery are configured
 app.UseAuthorization();
 
 app.MapHealthChecks("/health").AllowAnonymous();

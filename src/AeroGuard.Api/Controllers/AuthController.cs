@@ -18,7 +18,8 @@ public record AuthResponse(string AccessToken, DateTime AccessTokenExpiresAtUtc,
 
 [ApiController]
 [Route("api/v1/auth")]
-public class AuthController(IAuthService auth, IAccountRecoveryService recovery, Microsoft.Extensions.Options.IOptions<EmailOptions> email) : ControllerBase
+public class AuthController(IAuthService auth, IAccountRecoveryService recovery, Microsoft.Extensions.Options.IOptions<EmailOptions> email,
+    IEmailVerificationGate verificationGate) : ControllerBase
 {
     [HttpPost("login")]
     [AllowAnonymous]
@@ -73,6 +74,7 @@ public class AuthController(IAuthService auth, IAccountRecoveryService recovery,
     /// <summary>The one call a temporary-password session may make: replace the password, receive a normal session.</summary>
     [HttpPost("change-password")]
     [AllowPasswordChangePending]
+    [AllowEmailVerificationPending] // first login records the address here (unverified)
     [EnableRateLimiting(RateLimitPolicies.Auth)]
     public async Task<IActionResult> ChangePassword(ChangePasswordRequest request, CancellationToken ct)
     {
@@ -120,6 +122,7 @@ public class AuthController(IAuthService auth, IAccountRecoveryService recovery,
 
     /// <summary>Sends a verification link to the signed-in user's own (unverified) address.</summary>
     [HttpPost("email/verification")]
+    [AllowEmailVerificationPending]
     [EnableRateLimiting(RateLimitPolicies.Auth)]
     public async Task<IActionResult> SendEmailVerification(CancellationToken ct)
     {
@@ -130,6 +133,7 @@ public class AuthController(IAuthService auth, IAccountRecoveryService recovery,
 
     /// <summary>F-plan #8: correct the signed-in user's own still-unverified address (current password required).</summary>
     [HttpPost("email")]
+    [AllowEmailVerificationPending]
     [EnableRateLimiting(RateLimitPolicies.Auth)]
     public async Task<IActionResult> CorrectPendingEmail(CorrectEmailRequest request, CancellationToken ct)
     {
@@ -140,6 +144,7 @@ public class AuthController(IAuthService auth, IAccountRecoveryService recovery,
 
     /// <summary>F4: a verified account asks to move to a new address (current password required); a link goes to the new one.</summary>
     [HttpPost("email/change")]
+    [AllowEmailVerificationPending]
     [EnableRateLimiting(RateLimitPolicies.Auth)]
     public async Task<IActionResult> RequestEmailChange(CorrectEmailRequest request, CancellationToken ct)
     {
@@ -170,11 +175,14 @@ public class AuthController(IAuthService auth, IAccountRecoveryService recovery,
     }
 
     [HttpGet("me")]
+    [AllowEmailVerificationPending]
     public async Task<IActionResult> Me(CancellationToken ct)
     {
         NoStore();
         var result = await auth.GetProfileAsync(User.GetUserId(), ct);
-        return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result.Error);
+        if (!result.Succeeded)
+            return ApiProblems.From(result.Error);
+        return Ok(result.Value! with { EmailVerificationRequired = await verificationGate.IsRestrictedAsync(User.GetUserId(), ct) });
     }
 
     private IActionResult Issue(Business.Common.ServiceResult<AuthTokens> result)
