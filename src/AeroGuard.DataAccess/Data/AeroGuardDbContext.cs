@@ -37,6 +37,7 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
     public DbSet<ReviewDispute> ReviewDisputes => Set<ReviewDispute>();
     public DbSet<ReviewDisputeEvent> ReviewDisputeEvents => Set<ReviewDisputeEvent>();
     public DbSet<InspectionReport> InspectionReports => Set<InspectionReport>();
+    public DbSet<AnalyticsReport> AnalyticsReports => Set<AnalyticsReport>();
     public DbSet<MissionShare> MissionShares => Set<MissionShare>();
     public DbSet<Notification> Notifications => Set<Notification>();
 
@@ -479,6 +480,24 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             e.Property(x => x.StorageKey).HasMaxLength(200).IsRequired();
             e.HasIndex(x => x.StorageKey).IsUnique();
             e.Property(x => x.Sha256).HasMaxLength(32).IsFixedLength().IsRequired();
+            e.Property(x => x.SourceJson).IsRequired();
+            e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OrganizationUnit>().WithMany().HasForeignKey(x => x.OrganizationUnitId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // C06: analytics PDF versions are append-only, like Inspection reports.
+        builder.Entity<AnalyticsReport>(e =>
+        {
+            e.ToTable(t => t.HasTrigger("TR_AnalyticsReports_AppendOnly"));
+            e.Property(x => x.Code).HasMaxLength(32).IsRequired();
+            e.HasIndex(x => x.Code).IsUnique();
+            e.HasIndex(x => new { x.MissionId, x.VersionNo }).IsUnique();
+            e.Property(x => x.TemplateId).HasMaxLength(32).IsRequired();
+            e.Property(x => x.StorageKey).HasMaxLength(200).IsRequired();
+            e.HasIndex(x => x.StorageKey).IsUnique();
+            e.Property(x => x.Sha256).HasMaxLength(32).IsFixedLength().IsRequired();
+            e.Property(x => x.SnapshotSha256).HasMaxLength(64).IsFixedLength().IsUnicode(false).IsRequired();
             e.Property(x => x.SourceJson).IsRequired();
             e.HasOne<Mission>().WithMany().HasForeignKey(x => x.MissionId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<OrganizationUnit>().WithMany().HasForeignKey(x => x.OrganizationUnitId).OnDelete(DeleteBehavior.Restrict);
