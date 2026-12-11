@@ -178,10 +178,13 @@ public class EmailVerificationGateTests(GateOnApiFactory factory) : IClassFixtur
         var client = factory.NewClient();
         foreach (var role in new[] { RoleKeys.Sphi, RoleKeys.SuperAdmin })
         {
-            var s = await GateTestKit.LoginAsync(client, await factory.CreateUserAsync(role, GateTestKit.Gmail(), emailConfirmed: false));
+            var mail = GateTestKit.Gmail();
+            var s = await GateTestKit.LoginAsync(client, await factory.CreateUserAsync(role, mail, emailConfirmed: false));
             await GateTestKit.AssertGatedAsync(await GateTestKit.SendAsync(client, s, HttpMethod.Get, "/api/v1/accounts"));
             Assert.True(await GateTestKit.RequiredFlagAsync(client, s));
-            Assert.Equal(HttpStatusCode.Accepted, (await GateTestKit.SendAsync(client, s, HttpMethod.Post, "/api/v1/auth/email/verification")).StatusCode);
+            // The whole path works for both roles, Super Admin included: mail, link, release.
+            await VerifyOwnEmailAsync(client, s, mail);
+            Assert.Equal(HttpStatusCode.OK, (await GateTestKit.SendAsync(client, s, HttpMethod.Get, "/api/v1/accounts")).StatusCode);
         }
 
         // No address at all: the own-address correction stays reachable (it re-proves the password, stays unverified).
@@ -335,6 +338,13 @@ public class EmailVerificationGateTests(GateOnApiFactory factory) : IClassFixtur
         await AddVerificationOutboxAsync(recent.Id, EmailOutboxStatuses.Sent, now.AddHours(-3), now.AddHours(-3)); // delivered: no exception
         await GateTestKit.AssertGatedAsync(await GateTestKit.SendAsync(client, await GateTestKit.LoginAsync(client, recent), HttpMethod.Get, "/api/v1/missions"));
 
+        foreach (var policy in new[] { EmailOutboxStatuses.NotAllowed, EmailOutboxStatuses.Disabled })
+        {
+            var refused = await factory.CreateUserAsync(RoleKeys.Phi, GateTestKit.Gmail(), emailConfirmed: false);
+            await AddVerificationOutboxAsync(refused.Id, policy, now.AddHours(-1), now.AddHours(-1)); // policy, not delivery
+            await GateTestKit.AssertGatedAsync(await GateTestKit.SendAsync(client, await GateTestKit.LoginAsync(client, refused), HttpMethod.Get, "/api/v1/missions"));
+        }
+
         var expired = await factory.CreateUserAsync(RoleKeys.Phi, GateTestKit.Gmail(), emailConfirmed: false);
         await AddVerificationOutboxAsync(expired.Id, EmailOutboxStatuses.Failed, now.AddHours(-25), now.AddHours(-25));
         await GateTestKit.AssertGatedAsync(await GateTestKit.SendAsync(client, await GateTestKit.LoginAsync(client, expired), HttpMethod.Get, "/api/v1/missions"));
@@ -351,6 +361,18 @@ public class EmailVerificationGateTests(GateOnApiFactory factory) : IClassFixtur
         await AddVerificationOutboxAsync(user.Id, EmailOutboxStatuses.Failed, now.AddHours(-1), now.AddHours(-1)); // fourth
         await GateTestKit.AssertGatedAsync(await GateTestKit.SendAsync(client, await GateTestKit.LoginAsync(client, user), HttpMethod.Get, "/api/v1/missions"));
         Assert.Empty(await EventsAsync(user.Id, EmailVerificationGate.AutoExceptionEvent));
+    }
+
+    [Fact]
+    public async Task Parallel_requests_write_the_automatic_exception_audit_row_once()
+    {
+        var client = factory.NewClient();
+        var user = await factory.CreateUserAsync(RoleKeys.Phi, GateTestKit.Gmail(), emailConfirmed: false);
+        await AddVerificationOutboxAsync(user.Id, EmailOutboxStatuses.Dropped, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow.AddHours(-1));
+        var s = await GateTestKit.LoginAsync(client, user);
+        var calls = Enumerable.Range(0, 8).Select(_ => GateTestKit.SendAsync(client, s, HttpMethod.Get, "/api/v1/missions"));
+        Assert.All(await Task.WhenAll(calls), r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        Assert.Single(await EventsAsync(user.Id, EmailVerificationGate.AutoExceptionEvent));
     }
 
     private sealed record CreatedBody(string PublicUid, string RoleKey, string TemporaryPassword);

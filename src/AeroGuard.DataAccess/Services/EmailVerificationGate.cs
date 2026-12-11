@@ -21,8 +21,9 @@ public class EmailVerificationGate(
     public const string ReasonDeliveryFailed = "DELIVERY_FAILED";
     public const string ReasonNotSent = "NOT_SENT_15_MIN";
 
-    private static readonly string[] FailedStatuses =
-        [EmailOutboxStatuses.Failed, EmailOutboxStatuses.Dropped, EmailOutboxStatuses.Disabled, EmailOutboxStatuses.NotAllowed];
+    // Delivery failures only. NOT_ALLOWED (recipient allowlist) and DISABLED (no Smtp) are policy outcomes: an account could
+    // trigger them on purpose (e.g. by correcting its address to one off the allowlist), so they never open an exception.
+    private static readonly string[] FailedStatuses = [EmailOutboxStatuses.Failed, EmailOutboxStatuses.Dropped];
 
     private readonly EmailVerificationGateOptions _opt = options.Value;
 
@@ -76,7 +77,14 @@ public class EmailVerificationGate(
 
         var window = windows.Single(w => w.Id == id);
         var marker = $"outbox:{id};";
-        if (!await db.AccountSecurityEvents.AnyAsync(x => x.UserId == userId && x.EventType == AutoExceptionEvent && x.Detail!.Contains(marker), ct))
+        if (await AuditedAsync(userId, marker, ct))
+            return true;
+        // Parallel requests of one account (the SPA loads several at once) must not write the audit row twice: the check and
+        // the insert run under a per-account application lock.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"EXEC sp_getapplock @Resource = {"ag-email-gate-" + userId.ToString("N")}, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 10000", ct);
+        if (!await AuditedAsync(userId, marker, ct))
         {
             db.AccountSecurityEvents.Add(new AccountSecurityEvent
             {
@@ -86,6 +94,10 @@ public class EmailVerificationGate(
             });
             await db.SaveChangesAsync(ct);
         }
+        await tx.CommitAsync(ct);
         return true;
     }
+
+    private Task<bool> AuditedAsync(Guid userId, string marker, CancellationToken ct) =>
+        db.AccountSecurityEvents.AnyAsync(x => x.UserId == userId && x.EventType == AutoExceptionEvent && x.Detail!.Contains(marker), ct);
 }
