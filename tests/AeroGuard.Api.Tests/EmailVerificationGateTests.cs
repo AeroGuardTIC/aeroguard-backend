@@ -67,7 +67,7 @@ internal static class GateTestKit
 public class EmailVerificationGateOffTests(RecoveryApiFactory factory) : IClassFixture<RecoveryApiFactory>
 {
     [Fact]
-    public async Task Default_is_off_unverified_accounts_work_and_officers_can_still_reset()
+    public async Task Default_gate_off_keeps_normal_access_but_decision5_blocks_unverified_officer_resets()
     {
         var client = factory.NewClient();
         var phi = await factory.CreateUserAsync(RoleKeys.Phi, GateTestKit.Gmail(), emailConfirmed: false);
@@ -76,8 +76,24 @@ public class EmailVerificationGateOffTests(RecoveryApiFactory factory) : IClassF
         Assert.Equal(HttpStatusCode.OK, (await GateTestKit.SendAsync(client, p, HttpMethod.Get, "/api/v1/missions")).StatusCode);
         Assert.False(await GateTestKit.RequiredFlagAsync(client, p));
 
+        var url = $"/api/v1/accounts/{phi.PublicUid}/reset";
         var s = await GateTestKit.LoginAsync(client, sphi);
-        Assert.Equal(HttpStatusCode.OK, (await GateTestKit.SendAsync(client, s, HttpMethod.Post, $"/api/v1/accounts/{phi.PublicUid}/reset", GateTestKit.ResetBody)).StatusCode);
+        var refused = await GateTestKit.SendAsync(client, s, HttpMethod.Post, url, GateTestKit.ResetBody);
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        Assert.Contains("\"code\":\"FORBIDDEN\"", await refused.Content.ReadAsStringAsync());
+        Assert.NotNull((await Session.LoginAsync(client, phi.PublicUid, phi.Password)).Session);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AeroGuardDbContext>();
+            var denial = Assert.Single(await db.AccountSecurityEvents.AsNoTracking()
+                .Where(e => e.UserId == phi.Id && e.EventType == "ASSISTED_RESET_REFUSED").ToListAsync());
+            Assert.Equal(sphi.Id, denial.ActorUserId);
+        }
+
+        var verified = await GateTestKit.LoginAsync(client,
+            await factory.CreateUserAsync(RoleKeys.Sphi, GateTestKit.Gmail(), emailConfirmed: true));
+        Assert.Equal(HttpStatusCode.OK, (await GateTestKit.SendAsync(client, verified, HttpMethod.Post, url, GateTestKit.ResetBody)).StatusCode);
     }
 }
 
@@ -91,6 +107,13 @@ public class EmailVerificationGateWithoutSmtpTests(GateOnWithoutSmtpApiFactory f
         var p = await GateTestKit.LoginAsync(client, phi);
         Assert.Equal(HttpStatusCode.OK, (await GateTestKit.SendAsync(client, p, HttpMethod.Get, "/api/v1/missions")).StatusCode);
         Assert.False(await GateTestKit.RequiredFlagAsync(client, p));
+
+        // I-F4 cannot gate general traffic without SMTP, but Decision 5 still protects assisted reset.
+        var unverifiedOfficer = await factory.CreateUserAsync(RoleKeys.Sphi, GateTestKit.Gmail(), emailConfirmed: false);
+        var officer = await GateTestKit.LoginAsync(client, unverifiedOfficer);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await GateTestKit.SendAsync(client, officer, HttpMethod.Post,
+                $"/api/v1/accounts/{phi.PublicUid}/reset", GateTestKit.ResetBody)).StatusCode);
     }
 }
 
