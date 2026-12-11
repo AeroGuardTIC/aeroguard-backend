@@ -1,6 +1,5 @@
 using System.ComponentModel.DataAnnotations;
 using AeroGuard.Business.Accounts;
-using AeroGuard.Business.Auth;
 using AeroGuard.Business.Common;
 using AeroGuard.Business.Security;
 using AeroGuard.DataAccess.Data;
@@ -18,8 +17,7 @@ public class AccountService(
     AeroGuardDbContext db,
     UserManager<ApplicationUser> users,
     AuthService auth,
-    TimeProvider clock,
-    IEmailVerificationGate verificationGate) : IAccountService
+    TimeProvider clock) : IAccountService
 {
     private static readonly TimeSpan TemporaryPasswordLifetime = TimeSpan.FromHours(72);
 
@@ -201,8 +199,9 @@ public class AccountService(
         if (fail is not null)
             return fail;
         // Decision 5 (b), Abi 11 Dec 2026: an officer whose own e-mail is unverified cannot reset another account.
-        // Read from the database (never the token) and with no automatic exception; switched on with the I-F4 gate.
-        if (verificationGate.Active && !await db.Users.Where(u => u.Id == actorId).Select(u => u.EmailConfirmed).SingleAsync(ct))
+        // Decision 5 applies even when the general I-F4 gate is disabled or SMTP is unavailable.
+        // Check the officer's persisted email verification state; automatic gate exceptions never bypass assisted-reset protection.
+        if (!await db.Users.Where(u => u.Id == actorId).Select(u => u.EmailConfirmed).SingleAsync(ct))
         {
             // Abi, 11 Dec 2026 scope freeze: a generic 403 is fine, but the refusal must stay audited server-side.
             db.AccountSecurityEvents.Add(new AccountSecurityEvent
