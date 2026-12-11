@@ -198,6 +198,22 @@ public class AccountService(
         var (target, targetRole, fail) = await ManageableAsync<CreatedAccount>(actorId, publicUid, ct);
         if (fail is not null)
             return fail;
+        // Decision 5 (b), Abi 11 Dec 2026: an officer whose own e-mail is unverified cannot reset another account.
+        // Decision 5 applies even when the general I-F4 gate is disabled or SMTP is unavailable.
+        // Check the officer's persisted email verification state; automatic gate exceptions never bypass assisted-reset protection.
+        if (!await db.Users.Where(u => u.Id == actorId).Select(u => u.EmailConfirmed).SingleAsync(ct))
+        {
+            // Abi, 11 Dec 2026 scope freeze: a generic 403 is fine, but the refusal must stay audited server-side.
+            db.AccountSecurityEvents.Add(new AccountSecurityEvent
+            {
+                UserId = target!.Id, ActorUserId = actorId, EventType = "ASSISTED_RESET_REFUSED",
+                OccurredAtUtc = clock.GetUtcNow().UtcDateTime,
+                Detail = $"officer e-mail not verified; identity verified: {method}; request ref: {reference}",
+            });
+            await db.SaveChangesAsync(ct);
+            return ServiceResult<CreatedAccount>.Fail(ServiceError.Forbidden,
+                "Verify your own e-mail address before resetting another account's password.");
+        }
 
         var now = clock.GetUtcNow().UtcDateTime;
         var temporary = PasswordRules.GenerateTemporary();

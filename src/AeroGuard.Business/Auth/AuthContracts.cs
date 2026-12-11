@@ -9,8 +9,9 @@ public record FirstLoginCommand(string Identifier, string TemporaryPassword, str
 /// <param name="MustChangePassword">True while the account still has its temporary password: the session can only replace it.</param>
 /// <param name="Email">The account's own e-mail, if any (prefills the Gmail field of the password-change popup).</param>
 /// <param name="PendingEmail">F4: a requested new address still waiting for its confirmation link (not usable until confirmed).</param>
+/// <param name="EmailVerificationRequired">I-F4: the gate is active and this account must verify its e-mail before anything else.</param>
 public record UserProfile(string PublicUid, string RoleKey, string DisplayName, string AccountStatus, bool MustChangePassword, string? Email, bool EmailVerified = false,
-    string? PendingEmail = null);
+    string? PendingEmail = null, bool EmailVerificationRequired = false);
 
 /// <summary>Result of login/refresh. RefreshToken is raw and must only travel in the HttpOnly cookie.</summary>
 public record AuthTokens(
