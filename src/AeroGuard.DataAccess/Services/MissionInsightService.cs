@@ -103,15 +103,28 @@ public class MissionInsightService(AeroGuardDbContext db, IMediaStorage storage,
         return ServiceResult<AnalyticsReportResult>.Ok(new AnalyticsReportResult(created, true));
     }
 
+    // AG-TL-C06-M17-20261211-01: stored analytics PDFs (list and download) are for the Owner and the unit's SPHI only;
+    // shared Viewers/Editors see analytics on screen but never the protected PDF.
+    private async Task<(Mission? Mission, ServiceResult<T>? Fail)> ManagedAsync<T>(Guid actorId, string missionCode, CancellationToken ct)
+    {
+        var (mission, fail) = await VisibleAsync<T>(actorId, missionCode, ct);
+        if (fail is not null)
+            return (null, fail);
+        var actor = await OperationalScope.LoadActorAsync(db, actorId, ct);
+        return OperationalScope.CanManage(await OperationalScope.AccessAsync(db, actor!, mission!.Id, ct))
+            ? (mission, null)
+            : (null, ServiceResult<T>.Fail(ServiceError.Forbidden));
+    }
+
     public async Task<ServiceResult<IReadOnlyList<AnalyticsReportDto>>> AnalyticsReportsAsync(Guid actorId, string missionCode, CancellationToken ct = default)
     {
-        var (mission, fail) = await VisibleAsync<IReadOnlyList<AnalyticsReportDto>>(actorId, missionCode, ct);
+        var (mission, fail) = await ManagedAsync<IReadOnlyList<AnalyticsReportDto>>(actorId, missionCode, ct);
         return fail ?? ServiceResult<IReadOnlyList<AnalyticsReportDto>>.Ok(await RowsAsync(mission!.Id, ct));
     }
 
     public async Task<ServiceResult<MediaContent>> AnalyticsReportPdfAsync(Guid actorId, string missionCode, int versionNo, CancellationToken ct = default)
     {
-        var (mission, fail) = await VisibleAsync<MediaContent>(actorId, missionCode, ct);
+        var (mission, fail) = await ManagedAsync<MediaContent>(actorId, missionCode, ct);
         if (fail is not null)
             return fail;
         var row = await db.AnalyticsReports.AsNoTracking().Where(r => r.MissionId == mission!.Id && r.VersionNo == versionNo)

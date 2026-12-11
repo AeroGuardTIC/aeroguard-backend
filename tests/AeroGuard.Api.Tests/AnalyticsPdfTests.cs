@@ -49,14 +49,18 @@ public class AnalyticsPdfTests(MockAiFactory factory) : AnalysisTestBase(factory
         Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
         Assert.Equal(v1.PdfSha256, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)));
 
-        // A07 / RPT-G06: shared Viewer and Editor read analytics, list and download versions, but cannot generate one.
+        // AG-TL-C06-M17-20261211-01: Owner and the unit's SPHI list versions; shared Viewer and Editor see analytics
+        // on screen but cannot generate, list or download the protected PDF.
+        Assert.Equal(2, (await (await SendAsync(sphi, HttpMethod.Get, reports)).Content.ReadFromJsonAsync<List<AnalyticsReportDto>>())!.Count);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(owner, HttpMethod.Get, $"{reports}/2/pdf")).StatusCode);
         foreach (var grant in new[] { "VIEWER", "EDITOR" })
         {
             var phi = await Factory.CreateUserAsync(RoleKeys.Phi, unitCode: unit);
             Assert.True((await SendAsync(owner, HttpMethod.Post, $"/api/v1/missions/{mission.Code}/shares", new { uid = phi.PublicUid, grant })).IsSuccessStatusCode);
             var shared = await LoginAsync(phi);
-            Assert.Equal(2, (await (await SendAsync(shared, HttpMethod.Get, reports)).Content.ReadFromJsonAsync<List<AnalyticsReportDto>>())!.Count);
-            Assert.Equal(HttpStatusCode.OK, (await SendAsync(shared, HttpMethod.Get, $"{reports}/2/pdf")).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await SendAsync(shared, HttpMethod.Get, $"/api/v1/missions/{mission.Code}/analytics")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(shared, HttpMethod.Get, reports)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(shared, HttpMethod.Get, $"{reports}/2/pdf")).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(shared, HttpMethod.Post, reports)).StatusCode);
         }
 
