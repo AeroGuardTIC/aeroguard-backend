@@ -242,6 +242,9 @@ public class EmailVerificationGateTests(GateOnApiFactory factory) : IClassFixtur
         Assert.Contains("\"code\":\"FORBIDDEN\"", refusedBody); // not the gate's code: the Decision 5 service check refused it
         Assert.DoesNotContain(GateTestKit.Code, refusedBody);
         Assert.Empty(await EventsAsync(phi.Id, "ACCOUNT_RESET"));
+        var denial = Assert.Single(await EventsAsync(phi.Id, "ASSISTED_RESET_REFUSED")); // generic 403, audited server-side
+        Assert.Equal(sphiUser.Id, denial.ActorUserId);
+        Assert.Contains("officer e-mail not verified; identity verified: PHONE; request ref: IF4-REQ-1", denial.Detail);
         Assert.NotNull((await Session.LoginAsync(client, phi.PublicUid, phi.Password)).Session); // old password still works
 
         // The officer verifies their own address; the same reset now succeeds and is audited.
