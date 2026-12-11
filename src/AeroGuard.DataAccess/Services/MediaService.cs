@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using AeroGuard.Business.Analysis;
 using AeroGuard.Business.Common;
 using AeroGuard.Business.Media;
 using AeroGuard.Business.Missions;
@@ -55,13 +56,26 @@ public partial class MediaService(AeroGuardDbContext db, IMediaStorage storage, 
                 return Fail<Created<MediaDto>>(ServiceError.UnsupportedMedia, "Only JPEG, PNG, MP4 and MOV files are accepted.");
             var limit = format.Kind == MediaKind.Image ? _opt.MaxImageBytes : _opt.MaxVideoBytes;
             if (staged.SizeBytes > limit)
-                return Fail<Created<MediaDto>>(ServiceError.PayloadTooLarge, $"{format.Kind} files are limited to {limit:N0} bytes.");
+                return Fail<Created<MediaDto>>(ServiceError.PayloadTooLarge, format.Kind == MediaKind.Image
+                    ? $"Image files are limited to {limit:N0} bytes (12 MiB) so that AI analysis can accept them."
+                    : $"{format.Kind} files are limited to {limit:N0} bytes.");
 
             await using (var file = storage.OpenStaged(staged))
             {
                 var structureError = MediaInspector.ValidateStructure(file, format);
                 if (structureError is not null)
                     return Fail<Created<MediaDto>>(ServiceError.InvalidMedia, structureError);
+                if (format.Kind == MediaKind.Image)
+                {
+                    // AG-TL-AI-INTEGRATION-20261211-01: an image over 16 MP is refused here, before any AI scheduling (nothing stored).
+                    // Unreadable dimensions keep the existing path: the AI step records IMAGE_DECODE_FAILED.
+                    var bytes = new byte[file.Length];
+                    file.ReadExactly(bytes);
+                    file.Position = 0;
+                    if (AnalysisRules.ReadDimensions(bytes) is (int w, int h) && (long)w * h > _opt.MaxImagePixels)
+                        return Fail<Created<MediaDto>>(ServiceError.PayloadTooLarge,
+                            $"The image is {w}x{h}; images are limited to {_opt.MaxImagePixels / 1e6:0.##} megapixels so that AI analysis can accept them.");
+                }
             }
 
             // Idempotency: the same key + same bytes for the same flight replays; different bytes conflict.

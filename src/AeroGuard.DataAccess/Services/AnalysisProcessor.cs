@@ -76,6 +76,10 @@ SELECT Id, DeliveryCount FROM @claimed;").ToListAsync(ct);
         if (dimensions is null)
             return await FailAsync(work, claim, AnalysisAttemptState.Failed, "IMAGE_DECODE_FAILED", "Image dimensions could not be read.", ct);
         var (width, height) = dimensions.Value;
+        // Images stored before the 12 MiB / 16 MP alignment (or oversized video frames) are not sent: a clear permanent
+        // failure instead of a service 413. The stored original is never changed.
+        if (AnalysisRules.AiImageLimitError(bytes.LongLength, width, height) is { } tooLarge)
+            return await FailAsync(work, claim, AnalysisAttemptState.Failed, "IMAGE_EXCEEDS_AI_LIMIT", tooLarge, ct);
 
         InferenceResult result;
         try
