@@ -85,6 +85,8 @@ public class PhiTransferTests(MockAiFactory factory) : AnalysisTestBase(factory)
             var e = await db.AccountSecurityEvents.SingleAsync(x => x.UserId == ownerUser.Id && x.EventType == "PHI_TRANSFERRED");
             Assert.Equal(oldSphiUser.Id, e.ActorUserId);
             Assert.StartsWith($"{oldUnit} -> {newUnit}; grants revoked: 1; reason: Office reassignment", e.Detail);
+            var change = await db.AuditFieldChanges.SingleAsync(c => c.AccountSecurityEventId == e.Id);
+            Assert.Equal(("OrganizationUnit", oldUnit, newUnit, "SAFE"), (change.FieldName, change.OldValue, change.NewValue, change.ValuePolicy));
         }
 
         // Once its PHIs are gone the old unit's last SPHI can be disabled (D22).

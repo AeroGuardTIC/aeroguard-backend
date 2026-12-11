@@ -18,6 +18,8 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<AccountSecurityEvent> AccountSecurityEvents => Set<AccountSecurityEvent>();
     public DbSet<RoleChangeRecord> RoleChangeRecords => Set<RoleChangeRecord>();
+    public DbSet<AuditFieldChange> AuditFieldChanges => Set<AuditFieldChange>();
+    public DbSet<EmailOutboxEntry> EmailOutboxEntries => Set<EmailOutboxEntry>();
     public DbSet<Mission> Missions => Set<Mission>();
     public DbSet<MissionFlightCounter> MissionFlightCounters => Set<MissionFlightCounter>();
     public DbSet<Flight> Flights => Set<Flight>();
@@ -40,6 +42,35 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
 
     public const string MissionCodeSequence = "MissionCodeSequence";
 
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        DefaultAttribution();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        DefaultAttribution();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    /// <summary>
+    /// F10: every new account event carries an actor kind. Callers set it explicitly for self-service (USER),
+    /// background (SYSTEM) and console (MAINTAINER) work; otherwise an event with an actor is that officer's (USER)
+    /// and one without is an unauthenticated request (ANONYMOUS).
+    /// </summary>
+    private void DefaultAttribution()
+    {
+        foreach (var entry in ChangeTracker.Entries<AccountSecurityEvent>())
+        {
+            if (entry.State != EntityState.Added || entry.Entity.ActorKind is not null)
+                continue;
+            var e = entry.Entity;
+            e.ActorKind = e.ActorUserId is null ? AuditActorKinds.Anonymous : AuditActorKinds.User;
+            e.InitiatedByUserId ??= e.ActorUserId;
+        }
+    }
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
@@ -55,6 +86,10 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
             e.HasIndex(u => u.PublicUid).IsUnique();
             // E-mail optional (PHI) but unique when present.
             e.HasIndex(u => u.NormalizedEmail).IsUnique().HasFilter("[NormalizedEmail] IS NOT NULL");
+            // F4 (M16): one pending claim per address; never used to sign in.
+            e.Property(u => u.PendingEmail).HasMaxLength(256);
+            e.Property(u => u.PendingNormalizedEmail).HasMaxLength(256);
+            e.HasIndex(u => u.PendingNormalizedEmail).IsUnique().HasFilter("[PendingNormalizedEmail] IS NOT NULL");
             e.Property(u => u.FullName).HasMaxLength(200).IsRequired();
             e.Property(u => u.AccountStatus).HasConversion<string>().HasMaxLength(20);
             e.HasOne<OrganizationUnit>().WithMany().HasForeignKey(u => u.OrganizationUnitId).OnDelete(DeleteBehavior.Restrict);
@@ -87,10 +122,54 @@ public class AeroGuardDbContext(DbContextOptions<AeroGuardDbContext> options)
 
         builder.Entity<AccountSecurityEvent>(e =>
         {
-            e.ToTable(t => t.HasTrigger("TR_AccountSecurityEvents_AppendOnly"));
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_AccountSecurityEvents_AppendOnly");
+                t.HasCheckConstraint("CK_AccountSecurityEvents_ActorKind",
+                    "[ActorKind] IS NULL OR [ActorKind] IN ('USER','SYSTEM','MAINTAINER','ANONYMOUS')");
+            });
             e.Property(x => x.EventType).HasMaxLength(50).IsRequired();
             e.Property(x => x.Detail).HasMaxLength(400);
+            e.Property(x => x.ActorKind).HasMaxLength(16);
+            e.Property(x => x.ProcessName).HasMaxLength(64);
+            e.Property(x => x.MaintainerRef).HasMaxLength(128);
+            e.Property(x => x.ApprovalRef).HasMaxLength(128);
             e.HasIndex(x => new { x.UserId, x.OccurredAtUtc });
+            e.HasMany(x => x.FieldChanges).WithOne().HasForeignKey(c => c.AccountSecurityEventId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<AuditFieldChange>(e =>
+        {
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_AuditFieldChanges_AppendOnly");
+                t.HasCheckConstraint("CK_AuditFieldChanges_ValuePolicy", "[ValuePolicy] IN ('SAFE','MASKED','LONG_TEXT')");
+            });
+            e.Property(x => x.FieldName).HasMaxLength(64).IsRequired();
+            e.Property(x => x.OldValue).HasMaxLength(1000);
+            e.Property(x => x.NewValue).HasMaxLength(1000);
+            e.Property(x => x.ValuePolicy).HasMaxLength(16).IsRequired();
+            e.Property(x => x.OldValueSha256).HasMaxLength(32).IsFixedLength();
+            e.Property(x => x.NewValueSha256).HasMaxLength(32).IsFixedLength();
+        });
+
+        builder.Entity<EmailOutboxEntry>(e =>
+        {
+            e.ToTable(t =>
+            {
+                t.HasTrigger("TR_EmailOutboxEntries_NoDelete");
+                t.HasCheckConstraint("CK_EmailOutboxEntries_Kind",
+                    "[Kind] IN ('PASSWORD_RESET','PASSWORD_CHANGED','EMAIL_VERIFICATION','EMAIL_CHANGE_VERIFICATION','EMAIL_CHANGE_NOTICE')");
+                t.HasCheckConstraint("CK_EmailOutboxEntries_Status",
+                    "[Status] IN ('QUEUED','SENT','FAILED','DISABLED','NOT_ALLOWED','DROPPED')");
+                t.HasCheckConstraint("CK_EmailOutboxEntries_Attempts", "[Attempts] >= 0");
+            });
+            e.Property(x => x.Kind).HasMaxLength(32).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            e.Property(x => x.OutcomeCode).HasMaxLength(64);
+            e.HasIndex(x => new { x.UserId, x.QueuedAtUtc });
+            e.HasIndex(x => x.Status);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<RoleChangeRecord>(e =>

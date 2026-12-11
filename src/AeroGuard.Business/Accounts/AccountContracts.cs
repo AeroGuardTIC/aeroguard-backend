@@ -20,7 +20,13 @@ public record OrgUnitDto(string Code, string Name);
 public record AccountRowDto(string Uid, string Name, string? Email, string RoleKey, string Status, DateTime? LastLoginUtc, string? Unit);
 
 /// <summary>Account-security audit row for Super Admin. Detail is already redacted at write time (never a secret).</summary>
-public record AccountAuditDto(DateTime OccurredAtUtc, string? ActorUid, string? TargetUid, string EventType, string? Detail);
+/// <remarks>F10 (M16): ActorKind/InitiatedByUid/ProcessName/MaintainerRef/ApprovalRef and Changes are null/empty on older rows.</remarks>
+public record AccountAuditDto(DateTime OccurredAtUtc, string? ActorUid, string? TargetUid, string EventType, string? Detail,
+    string? ActorKind = null, string? InitiatedByUid = null, string? ProcessName = null, string? MaintainerRef = null,
+    string? ApprovalRef = null, IReadOnlyList<AuditFieldChangeDto>? Changes = null);
+
+/// <summary>A changed field as stored: SAFE values verbatim, MASKED e-mail addresses, LONG_TEXT cut. Never a secret.</summary>
+public record AuditFieldChangeDto(string Field, string? OldValue, string? NewValue, string ValuePolicy);
 
 public interface IAccountService
 {
@@ -54,4 +60,8 @@ public interface IAccountService
 
     /// <summary>D22/D16/D24: a supervising SPHI of the PHI's current unit moves it to another unit with an active SPHI.</summary>
     Task<ServiceResult<AccountRowDto>> TransferPhiAsync(Guid actorId, string publicUid, string? unitCode, string? reason, CancellationToken ct = default);
+
+    /// <summary>F-plan #8: officer-assisted correction of a still-unverified address (identity check recorded; never verifies).</summary>
+    Task<ServiceResult<AccountRowDto>> CorrectEmailAsync(Guid actorId, string publicUid, string? email,
+        string? verificationMethod, string? reference, CancellationToken ct = default);
 }

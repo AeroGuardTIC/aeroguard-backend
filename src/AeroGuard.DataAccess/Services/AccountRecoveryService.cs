@@ -24,12 +24,13 @@ public class AccountRecoveryService(
     UserManager<ApplicationUser> users,
     AuthService auth,
     IEmailOutbox outbox,
+    EmailOutboxLedger ledger,
     IOptions<EmailOptions> options,
     TimeProvider clock) : IAccountRecoveryService
 {
     public const string InvalidLink = "This link is invalid or has expired. Request a new one.";
     private const int MaxIdentifierLength = 256;
-    private static readonly string[] MailEvents = ["PASSWORD_RESET_EMAIL_QUEUED", "EMAIL_VERIFICATION_QUEUED"];
+    private static readonly string[] MailEvents = ["PASSWORD_RESET_EMAIL_QUEUED", "EMAIL_VERIFICATION_QUEUED", "EMAIL_CHANGE_VERIFICATION_QUEUED"];
     private readonly EmailOptions _opt = options.Value;
 
     public async Task RequestPasswordResetAsync(string identifier, CancellationToken ct = default)
@@ -55,8 +56,7 @@ public class AccountRecoveryService(
         }
 
         var token = await users.GeneratePasswordResetTokenAsync(user);
-        await RecordAsync(user.Id, "PASSWORD_RESET_EMAIL_QUEUED", null, ct);
-        outbox.Enqueue(new EmailMessage(user.Email!, "AeroGuard password reset",
+        await QueueMailAsync(user.Id, EmailOutboxKinds.PasswordReset, Event(user.Id, "PASSWORD_RESET_EMAIL_QUEUED"), user.Email!, "AeroGuard password reset",
             $"""
              Hello {user.FullName},
 
@@ -67,7 +67,7 @@ public class AccountRecoveryService(
 
              If you did not ask for this, ignore this e-mail: your password stays unchanged.
              AeroGuard never sends passwords by e-mail.
-             """));
+             """, ct);
     }
 
     public async Task<ServiceResult> ResetPasswordAsync(string publicUid, string token, string newPassword, CancellationToken ct = default)
@@ -98,17 +98,20 @@ public class AccountRecoveryService(
         }
 
         // Proven mailbox control ends a D55 lockout; every session and refresh token of the account ends too.
+        var lockedBefore = user.LockoutEnd is { } lockEnd && lockEnd > clock.GetUtcNow();
         await users.SetLockoutEndDateAsync(user, null);
         await users.ResetAccessFailedCountAsync(user);
         await auth.RevokeSessionsAsync(user.Id, "PASSWORD_RESET", clock.GetUtcNow().UtcDateTime, ct);
-        await RecordAsync(user.Id, "PASSWORD_RESET_COMPLETED", null, ct);
-        outbox.Enqueue(new EmailMessage(user.Email!, "Your AeroGuard password was changed",
+        var completed = Event(user.Id, "PASSWORD_RESET_COMPLETED");
+        if (user.LockoutEnd is null && lockedBefore)
+            completed.FieldChanges.Add(AuditValues.Safe("LockedOut", true, false));
+        await QueueMailAsync(user.Id, EmailOutboxKinds.PasswordChanged, completed, user.Email!, "Your AeroGuard password was changed",
             $"""
              Hello {user.FullName},
 
              The password of your AeroGuard account {user.PublicUid} was just reset and all sessions were signed out.
              If this was not you, contact your AeroGuard administrator immediately.
-             """));
+             """, ct);
         return ServiceResult.Ok();
     }
 
@@ -127,8 +130,8 @@ public class AccountRecoveryService(
             return ServiceResult.Fail(ServiceError.InvalidState, "Too many e-mails were sent for this account. Try again later.");
 
         var token = await users.GenerateUserTokenAsync(user, TokenOptions.DefaultProvider, VerifyPurpose(user));
-        await RecordAsync(user.Id, "EMAIL_VERIFICATION_QUEUED", null, ct);
-        outbox.Enqueue(new EmailMessage(user.Email, "Verify your AeroGuard e-mail address",
+        await QueueMailAsync(user.Id, EmailOutboxKinds.EmailVerification, Event(user.Id, "EMAIL_VERIFICATION_QUEUED", self: true),
+            user.Email, "Verify your AeroGuard e-mail address",
             $"""
              Hello {user.FullName},
 
@@ -137,7 +140,7 @@ public class AccountRecoveryService(
              {Link("verify-email", user.PublicUid, token)}
 
              A verified address is needed for password recovery by e-mail.
-             """));
+             """, ct);
         return ServiceResult.Ok();
     }
 
@@ -158,7 +161,148 @@ public class AccountRecoveryService(
         var updated = await users.UpdateAsync(user);
         if (!updated.Succeeded)
             return ServiceResult.Fail(ServiceError.Validation, InvalidLink);
-        await RecordAsync(user.Id, "EMAIL_VERIFIED", null, ct);
+        var verified = Event(user.Id, "EMAIL_VERIFIED");
+        verified.FieldChanges.Add(AuditValues.Safe("EmailConfirmed", false, true));
+        db.AccountSecurityEvents.Add(verified);
+        await db.SaveChangesAsync(ct);
+        return ServiceResult.Ok();
+    }
+
+    public async Task<ServiceResult<UserProfile>> RequestEmailChangeAsync(Guid userId, string currentPassword, string email, CancellationToken ct = default)
+    {
+        var ruleError = GmailRules.Validate(email);
+        if (ruleError is not null)
+            return ServiceResult<UserProfile>.Fail(ServiceError.Validation, ruleError);
+        email = email.Trim();
+
+        var user = await users.FindByIdAsync(userId.ToString());
+        if (user is null || user.AccountStatus != AccountStatus.Active || await users.IsLockedOutAsync(user))
+            return ServiceResult<UserProfile>.Fail(ServiceError.AuthenticationRequired);
+        if (user.MustChangePassword)
+            return ServiceResult<UserProfile>.Fail(ServiceError.InvalidState, "A temporary password is pending: use the password-change popup.");
+        if (string.IsNullOrWhiteSpace(user.Email) || !user.EmailConfirmed)
+            return ServiceResult<UserProfile>.Fail(ServiceError.InvalidState, "This address is not verified yet: correct it directly instead.");
+        if (string.IsNullOrWhiteSpace(_opt.FrontendBaseUrl))
+            return ServiceResult<UserProfile>.Fail(ServiceError.InvalidState, "E-mail delivery is not available.");
+
+        if (string.IsNullOrEmpty(currentPassword) || currentPassword.Length > PasswordRules.MaxLength
+            || !await users.CheckPasswordAsync(user, currentPassword))
+        {
+            await users.AccessFailedAsync(user); // counts toward the D55 lockout like a failed sign-in
+            var failed = Event(user.Id, "EMAIL_CHANGE_FAILED", "current password incorrect", self: true);
+            db.AccountSecurityEvents.Add(failed);
+            await db.SaveChangesAsync(ct);
+            return ServiceResult<UserProfile>.Fail(ServiceError.Validation, "The current password is incorrect.");
+        }
+        await users.ResetAccessFailedCountAsync(user);
+
+        var normalized = users.NormalizeEmail(email);
+        if (string.Equals(user.NormalizedEmail, normalized, StringComparison.Ordinal))
+            return ServiceResult<UserProfile>.Fail(ServiceError.Validation, "This is already your verified address.");
+        if (await db.Users.AnyAsync(u => u.Id != user.Id && (u.NormalizedEmail == normalized || u.PendingNormalizedEmail == normalized), ct))
+            return ServiceResult<UserProfile>.Fail(ServiceError.Conflict, "This Gmail address is already used by another account.");
+        if (await RecentMailsAsync(user.Id, ct) >= _opt.MaxMailsPerAccountPerHour)
+            return ServiceResult<UserProfile>.Fail(ServiceError.InvalidState, "Too many e-mails were sent for this account. Try again later.");
+
+        var oldPending = user.PendingEmail;
+        user.PendingEmail = email;
+        user.PendingNormalizedEmail = normalized;
+        user.PendingEmailRequestedAtUtc = clock.GetUtcNow().UtcDateTime;
+        IdentityResult updated;
+        try
+        {
+            updated = await users.UpdateAsync(user);
+        }
+        catch (DbUpdateException)
+        {
+            updated = IdentityResult.Failed();
+        }
+        if (!updated.Succeeded)
+            return ServiceResult<UserProfile>.Fail(ServiceError.Conflict, "This Gmail address is already used by another account.");
+
+        // A newer request replaces the pending address, and the purpose names it, so older change links stop working.
+        var token = await users.GenerateUserTokenAsync(user, TokenOptions.DefaultProvider, ChangePurpose(user));
+        var requested = Event(user.Id, "EMAIL_CHANGE_VERIFICATION_QUEUED", self: true);
+        requested.FieldChanges.Add(AuditValues.Email("PendingEmail", oldPending, email));
+        await QueueMailAsync(user.Id, EmailOutboxKinds.EmailChangeVerification, requested, email, "Confirm your new AeroGuard e-mail address",
+            $"""
+             Hello {user.FullName},
+
+             A change of the e-mail address of AeroGuard account {user.PublicUid} to this address was requested.
+             Open this link within {_opt.TokenLifetimeMinutes} minutes to confirm it. It works once:
+
+             {Link("confirm-email-change", user.PublicUid, token)}
+
+             If you did not ask for this, ignore this e-mail: nothing changes.
+             """, ct);
+        await QueueMailAsync(user.Id, EmailOutboxKinds.EmailChangeNotice, null, user.Email, "AeroGuard e-mail change requested",
+            $"""
+             Hello {user.FullName},
+
+             A change of the e-mail address of your AeroGuard account {user.PublicUid} to {AuditValues.MaskEmail(email)} was requested.
+             This address stays in use until the new one is confirmed from its own mailbox.
+             If this was not you, change your password and contact your AeroGuard administrator immediately.
+             """, ct);
+
+        var roleKey = (await users.GetRolesAsync(user)).SingleOrDefault() ?? string.Empty;
+        return ServiceResult<UserProfile>.Ok(AuthService.ToProfile(user, roleKey));
+    }
+
+    public async Task<ServiceResult> ConfirmEmailChangeAsync(string publicUid, string token, CancellationToken ct = default)
+    {
+        var user = PublicUid.IsValid(publicUid?.Trim() ?? "") && !string.IsNullOrEmpty(token) && token.Length <= 2048
+            ? await db.Users.SingleOrDefaultAsync(u => u.PublicUid == publicUid!.Trim(), ct)
+            : null;
+        if (user is null || user.AccountStatus != AccountStatus.Active || user.PendingNormalizedEmail is null
+            || !await users.VerifyUserTokenAsync(user, TokenOptions.DefaultProvider, ChangePurpose(user), token))
+        {
+            await RecordAsync(user?.Id, "EMAIL_CHANGE_FAILED", "invalid change link", ct);
+            return ServiceResult.Fail(ServiceError.Validation, InvalidLink);
+        }
+        var pending = user.PendingNormalizedEmail;
+        if (await db.Users.AnyAsync(u => u.Id != user.Id && u.NormalizedEmail == pending, ct))
+        {
+            await RecordAsync(user.Id, "EMAIL_CHANGE_FAILED", "address taken before confirmation", ct);
+            return ServiceResult.Fail(ServiceError.Conflict, "This address is now used by another account. Request the change again with another address.");
+        }
+
+        var confirmed = Event(user.Id, "EMAIL_CHANGE_CONFIRMED");
+        confirmed.FieldChanges.Add(AuditValues.Email("Email", user.Email, user.PendingEmail));
+        if (!user.EmailConfirmed)
+            confirmed.FieldChanges.Add(AuditValues.Safe("EmailConfirmed", false, true));
+        confirmed.FieldChanges.Add(AuditValues.Email("PendingEmail", user.PendingEmail, null));
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        user.Email = user.PendingEmail;
+        user.NormalizedEmail = pending;
+        user.EmailConfirmed = true; // proven by the link that reached the new mailbox
+        user.PendingEmail = null;
+        user.PendingNormalizedEmail = null;
+        user.PendingEmailRequestedAtUtc = null;
+        IdentityResult updated;
+        try
+        {
+            updated = await users.UpdateAsync(user);
+            // The sign-in address changed: a new stamp ends every session and every reset link sent to the old mailbox.
+            if (updated.Succeeded)
+                updated = await users.UpdateSecurityStampAsync(user);
+        }
+        catch (DbUpdateException)
+        {
+            updated = IdentityResult.Failed();
+        }
+        if (!updated.Succeeded)
+        {
+            await tx.RollbackAsync(ct);
+            db.ChangeTracker.Clear();
+            await RecordAsync(user.Id, "EMAIL_CHANGE_FAILED", "address could not be saved", ct);
+            return ServiceResult.Fail(ServiceError.Conflict, "The address could not be saved. Request the change again.");
+        }
+        await auth.RevokeSessionsAsync(user.Id, "EMAIL_CHANGED", now, ct);
+        db.AccountSecurityEvents.Add(confirmed);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ServiceResult.Ok();
     }
 
@@ -192,6 +336,33 @@ public class AccountRecoveryService(
         $"{_opt.FrontendBaseUrl!.TrimEnd('/')}/{page}#uid={Uri.EscapeDataString(publicUid)}&token={Uri.EscapeDataString(token)}";
 
     private static string VerifyPurpose(ApplicationUser user) => "VerifyEmail:" + user.NormalizedEmail;
+
+    // F4: bound to the pending address, so a link stops working once that request is replaced or completed.
+    private static string ChangePurpose(ApplicationUser user) => "ChangeEmail:" + user.PendingNormalizedEmail;
+
+    private AccountSecurityEvent Event(Guid userId, string type, string? detail = null, bool self = false) => new()
+    {
+        UserId = userId, EventType = type, Detail = detail, OccurredAtUtc = clock.GetUtcNow().UtcDateTime,
+        ActorKind = self ? AuditActorKinds.User : null, InitiatedByUserId = self ? userId : null,
+    };
+
+    /// <summary>
+    /// F3: the audit event (if any) and a metadata-only ledger row are saved first; only then is the message handed to
+    /// the in-memory queue, so every attempt to mail is on record even if the process stops before sending.
+    /// </summary>
+    private async Task QueueMailAsync(Guid userId, string kind, AccountSecurityEvent? audit, string to, string subject, string body, CancellationToken ct)
+    {
+        if (audit is not null)
+            db.AccountSecurityEvents.Add(audit);
+        var entry = new EmailOutboxEntry
+        {
+            UserId = userId, Kind = kind, Status = EmailOutboxStatuses.Queued, QueuedAtUtc = clock.GetUtcNow().UtcDateTime,
+        };
+        db.EmailOutboxEntries.Add(entry);
+        await db.SaveChangesAsync(ct);
+        if (!outbox.Enqueue(new EmailMessage(to, subject, body, entry.Id)))
+            await ledger.MarkDroppedAsync(entry.Id, "QUEUE_FULL", ct);
+    }
 
     private async Task RecordAsync(Guid? userId, string type, string? detail, CancellationToken ct)
     {

@@ -77,7 +77,8 @@ public class AuthService(
 
     /// <summary>D48 REVOKE_OLD: ends every earlier session of the account and opens a new one.</summary>
     private async Task<ServiceResult<AuthTokens>> OpenSessionAsync(
-        ApplicationUser user, string roleKey, string eventType, string revocationReason, CancellationToken ct)
+        ApplicationUser user, string roleKey, string eventType, string revocationReason, CancellationToken ct,
+        bool self = false, IEnumerable<AuditFieldChange>? changes = null)
     {
         var now = clock.GetUtcNow().UtcDateTime;
         try
@@ -98,7 +99,7 @@ public class AuthService(
             db.AuthSessions.Add(session);
             var (raw, refresh) = NewRefreshToken(session, now);
             db.RefreshTokens.Add(refresh);
-            Record(user.Id, eventType, null, null, now);
+            Record(user.Id, eventType, null, null, now, self, changes);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
 
@@ -164,7 +165,7 @@ public class AuthService(
         var (raw, successor) = NewRefreshToken(session, now);
         db.RefreshTokens.Add(successor);
         session.LastRefreshedAtUtc = now;
-        Record(user.Id, "REFRESH_ROTATED", null, null, now);
+        Record(user.Id, "REFRESH_ROTATED", null, null, now, self: true);
         await db.SaveChangesAsync(ct);
         await db.RefreshTokens.Where(t => t.Id == token.Id)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.ReplacedByTokenId, successor.Id), ct);
@@ -188,7 +189,7 @@ public class AuthService(
         {
             var now = clock.GetUtcNow().UtcDateTime;
             await RevokeSessionsAsync(session.UserId, "LOGOUT", now, ct);
-            await RecordAsync(session.UserId, "LOGOUT", null, null, ct);
+            await RecordAsync(session.UserId, "LOGOUT", null, null, ct, self: true);
         }
     }
 
@@ -227,7 +228,7 @@ public class AuthService(
         user.TemporaryPasswordExpiresAtUtc = null;
         await users.UpdateAsync(user);
         await users.ResetAccessFailedCountAsync(user);
-        await RecordAsync(user.Id, "FIRST_LOGIN_COMPLETED", null, null, ct);
+        await RecordAsync(user.Id, "FIRST_LOGIN_COMPLETED", null, null, ct, changes: [AuditValues.Safe("MustChangePassword", true, false)]);
         return ServiceResult.Ok();
     }
 
@@ -259,15 +260,19 @@ public class AuthService(
             var mismatch = changed.Errors.Any(e => e.Code == nameof(IdentityErrorDescriber.PasswordMismatch));
             if (mismatch)
                 await users.AccessFailedAsync(user);
-            await RecordAsync(user.Id, "FIRST_LOGIN_FAILED", null, null, ct);
+            await RecordAsync(user.Id, "FIRST_LOGIN_FAILED", null, null, ct, self: true);
             return ServiceResult<AuthTokens>.Fail(ServiceError.Validation,
                 mismatch ? "The temporary password is incorrect." : "The new password was not accepted.");
         }
 
+        List<AuditFieldChange> changes = [AuditValues.Safe("MustChangePassword", true, false)];
         user.MustChangePassword = false;
         user.TemporaryPasswordExpiresAtUtc = null;
         if (!string.Equals(user.Email, gmail, StringComparison.OrdinalIgnoreCase))
         {
+            changes.Add(AuditValues.Email("Email", user.Email, gmail));
+            if (user.EmailConfirmed)
+                changes.Add(AuditValues.Safe("EmailConfirmed", true, false));
             // Stored unverified (no mail delivery yet): sign-in by e-mail needs EmailConfirmed, so it stays by UserID.
             user.Email = gmail;
             user.NormalizedEmail = users.NormalizeEmail(gmail);
@@ -283,7 +288,7 @@ public class AuthService(
             return AuthRequired();
 
         // ChangePasswordAsync rotated the security stamp, so the restricted session is already dead: open a normal one.
-        return await OpenSessionAsync(user, roleKey, "FIRST_LOGIN_COMPLETED", "PASSWORD_CHANGED", ct);
+        return await OpenSessionAsync(user, roleKey, "FIRST_LOGIN_COMPLETED", "PASSWORD_CHANGED", ct, self: true, changes);
     }
 
     public async Task<ServiceResult<AuthTokens>> ChangeOwnPasswordAsync(Guid userId, string currentPassword, string newPassword, CancellationToken ct = default)
@@ -305,7 +310,7 @@ public class AuthService(
             var mismatch = changed.Errors.Any(e => e.Code == nameof(IdentityErrorDescriber.PasswordMismatch));
             if (mismatch)
                 await users.AccessFailedAsync(user); // counts toward the D55 lockout like a failed sign-in
-            await RecordAsync(user.Id, "PASSWORD_CHANGE_FAILED", null, null, ct);
+            await RecordAsync(user.Id, "PASSWORD_CHANGE_FAILED", null, null, ct, self: true);
             return ServiceResult<AuthTokens>.Fail(ServiceError.Validation,
                 mismatch ? "The current password is incorrect." : "The new password was not accepted.");
         }
@@ -314,7 +319,7 @@ public class AuthService(
         if (roleKey is null)
             return AuthRequired();
         // The stamp rotated: every other session is dead. Open a fresh one for this browser.
-        return await OpenSessionAsync(user, roleKey, "PASSWORD_CHANGED", "PASSWORD_CHANGED", ct);
+        return await OpenSessionAsync(user, roleKey, "PASSWORD_CHANGED", "PASSWORD_CHANGED", ct, self: true);
     }
 
     public async Task<ServiceResult<UserProfile>> CorrectPendingEmailAsync(Guid userId, string currentPassword, string gmail, CancellationToken ct = default)
@@ -335,12 +340,13 @@ public class AuthService(
         if (!await users.CheckPasswordAsync(user, currentPassword))
         {
             await users.AccessFailedAsync(user); // counts toward the D55 lockout like a failed sign-in
-            await RecordAsync(user.Id, "EMAIL_CHANGE_FAILED", null, "current password incorrect", ct);
+            await RecordAsync(user.Id, "EMAIL_CHANGE_FAILED", null, "current password incorrect", ct, self: true);
             return ServiceResult<UserProfile>.Fail(ServiceError.Validation, "The current password is incorrect.");
         }
         var owner = await users.FindByEmailAsync(gmail);
         if (owner is not null && owner.Id != user.Id)
             return ServiceResult<UserProfile>.Fail(ServiceError.Conflict, "This Gmail address is already used by another account.");
+        var oldEmail = user.Email;
 
         // NormalizedEmail is part of the verification-token purpose, so links sent to the old address stop working.
         user.Email = gmail;
@@ -350,7 +356,9 @@ public class AuthService(
         if (!updated.Succeeded)
             return ServiceResult<UserProfile>.Fail(ServiceError.Conflict, "The address could not be saved. Try again.");
         await users.ResetAccessFailedCountAsync(user);
-        await RecordAsync(user.Id, "EMAIL_CHANGED", null, "unverified address corrected by the account", ct); // no addresses in the audit
+        // Detail never names an address; the field change keeps only the masked form.
+        await RecordAsync(user.Id, "EMAIL_CHANGED", null, "unverified address corrected by the account", ct, self: true,
+            changes: [AuditValues.Email("Email", oldEmail, gmail)]);
         var roleKey = await GetRoleKeyAsync(user) ?? string.Empty;
         return ServiceResult<UserProfile>.Ok(ToProfile(user, roleKey));
     }
@@ -376,7 +384,8 @@ public class AuthService(
     }
 
     internal static UserProfile ToProfile(ApplicationUser user, string roleKey) =>
-        new(user.PublicUid, roleKey, user.FullName, user.AccountStatus.ToString().ToUpperInvariant(), user.MustChangePassword, user.Email, user.EmailConfirmed);
+        new(user.PublicUid, roleKey, user.FullName, user.AccountStatus.ToString().ToUpperInvariant(), user.MustChangePassword, user.Email, user.EmailConfirmed,
+            user.PendingEmail);
 
     private bool TemporaryPasswordExpired(ApplicationUser user) =>
         user.TemporaryPasswordExpiresAtUtc is null || user.TemporaryPasswordExpiresAtUtc <= clock.GetUtcNow().UtcDateTime;
@@ -449,15 +458,20 @@ public class AuthService(
         users.PasswordHasher.VerifyHashedPassword(DummyUser, _dummyHash, password);
     }
 
-    private void Record(Guid? userId, string type, Guid? actor, string? detail, DateTime now) =>
+    /// <param name="self">The signed-in account acted on itself (F10 USER, initiated by the account).</param>
+    private void Record(Guid? userId, string type, Guid? actor, string? detail, DateTime now,
+        bool self = false, IEnumerable<AuditFieldChange>? changes = null) =>
         db.AccountSecurityEvents.Add(new AccountSecurityEvent
         {
             UserId = userId, EventType = type, ActorUserId = actor, Detail = detail, OccurredAtUtc = now,
+            ActorKind = self ? AuditActorKinds.User : null, InitiatedByUserId = self ? userId : null,
+            FieldChanges = changes?.ToList() ?? [],
         });
 
-    private async Task RecordAsync(Guid? userId, string type, Guid? actor, string? detail, CancellationToken ct)
+    private async Task RecordAsync(Guid? userId, string type, Guid? actor, string? detail, CancellationToken ct,
+        bool self = false, IEnumerable<AuditFieldChange>? changes = null)
     {
-        Record(userId, type, actor, detail, clock.GetUtcNow().UtcDateTime);
+        Record(userId, type, actor, detail, clock.GetUtcNow().UtcDateTime, self, changes);
         await db.SaveChangesAsync(ct);
     }
 

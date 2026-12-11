@@ -17,7 +17,7 @@ namespace AeroGuard.DataAccess.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.14")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -82,6 +82,17 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.Property<string>("PasswordHash")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("PendingEmail")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<DateTime?>("PendingEmailRequestedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("PendingNormalizedEmail")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
                     b.Property<string>("PhoneNumber")
                         .HasColumnType("nvarchar(max)");
 
@@ -120,6 +131,10 @@ namespace AeroGuard.DataAccess.Data.Migrations
 
                     b.HasIndex("OrganizationUnitId");
 
+                    b.HasIndex("PendingNormalizedEmail")
+                        .IsUnique()
+                        .HasFilter("[PendingNormalizedEmail] IS NOT NULL");
+
                     b.HasIndex("PublicUid")
                         .IsUnique();
 
@@ -139,8 +154,16 @@ namespace AeroGuard.DataAccess.Data.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
 
+                    b.Property<string>("ActorKind")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
                     b.Property<Guid?>("ActorUserId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ApprovalRef")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
 
                     b.Property<string>("Detail")
                         .HasMaxLength(400)
@@ -151,8 +174,19 @@ namespace AeroGuard.DataAccess.Data.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
 
+                    b.Property<Guid?>("InitiatedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("MaintainerRef")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
                     b.Property<DateTime>("OccurredAtUtc")
                         .HasColumnType("datetime2");
+
+                    b.Property<string>("ProcessName")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
 
                     b.Property<Guid?>("UserId")
                         .HasColumnType("uniqueidentifier");
@@ -164,6 +198,8 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.ToTable("AccountSecurityEvents", t =>
                         {
                             t.HasTrigger("TR_AccountSecurityEvents_AppendOnly");
+
+                            t.HasCheckConstraint("CK_AccountSecurityEvents_ActorKind", "[ActorKind] IS NULL OR [ActorKind] IN ('USER','SYSTEM','MAINTAINER','ANONYMOUS')");
                         });
 
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
@@ -371,6 +407,59 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
+            modelBuilder.Entity("AeroGuard.Models.Entities.AuditFieldChange", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<long>("AccountSecurityEventId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("FieldName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("NewValue")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<byte[]>("NewValueSha256")
+                        .HasMaxLength(32)
+                        .HasColumnType("binary(32)")
+                        .IsFixedLength();
+
+                    b.Property<string>("OldValue")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<byte[]>("OldValueSha256")
+                        .HasMaxLength(32)
+                        .HasColumnType("binary(32)")
+                        .IsFixedLength();
+
+                    b.Property<string>("ValuePolicy")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountSecurityEventId");
+
+                    b.ToTable("AuditFieldChanges", t =>
+                        {
+                            t.HasTrigger("TR_AuditFieldChanges_AppendOnly");
+
+                            t.HasCheckConstraint("CK_AuditFieldChanges_ValuePolicy", "[ValuePolicy] IN ('SAFE','MASKED','LONG_TEXT')");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
             modelBuilder.Entity("AeroGuard.Models.Entities.AuthSession", b =>
                 {
                     b.Property<Guid>("Id")
@@ -528,6 +617,63 @@ namespace AeroGuard.DataAccess.Data.Migrations
                             t.HasCheckConstraint("CK_DetectionReviews_CorrectedClass", "([Verdict] = N'WrongClass' OR [CorrectedClassId] IS NULL) AND ([CorrectedClassId] IS NULL AND [CorrectedClassName] IS NULL OR [CorrectedClassId] IS NOT NULL AND [CorrectedClassName] IS NOT NULL)");
 
                             t.HasCheckConstraint("CK_DetectionReviews_VersionNo", "[VersionNo] >= 1");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("AeroGuard.Models.Entities.EmailOutboxEntry", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("CompletedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTime?>("LastAttemptAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("OutcomeCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime>("QueuedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Status");
+
+                    b.HasIndex("UserId", "QueuedAtUtc");
+
+                    b.ToTable("EmailOutboxEntries", t =>
+                        {
+                            t.HasTrigger("TR_EmailOutboxEntries_NoDelete");
+
+                            t.HasCheckConstraint("CK_EmailOutboxEntries_Attempts", "[Attempts] >= 0");
+
+                            t.HasCheckConstraint("CK_EmailOutboxEntries_Kind", "[Kind] IN ('PASSWORD_RESET','PASSWORD_CHANGED','EMAIL_VERIFICATION','EMAIL_CHANGE_VERIFICATION','EMAIL_CHANGE_NOTICE')");
+
+                            t.HasCheckConstraint("CK_EmailOutboxEntries_Status", "[Status] IN ('QUEUED','SENT','FAILED','DISABLED','NOT_ALLOWED','DROPPED')");
                         });
 
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
@@ -1720,6 +1866,15 @@ namespace AeroGuard.DataAccess.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("AeroGuard.Models.Entities.AuditFieldChange", b =>
+                {
+                    b.HasOne("AeroGuard.Models.Entities.AccountSecurityEvent", null)
+                        .WithMany("FieldChanges")
+                        .HasForeignKey("AccountSecurityEventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("AeroGuard.Models.Entities.AuthSession", b =>
                 {
                     b.HasOne("AeroGuard.DataAccess.Identity.ApplicationUser", null)
@@ -1749,6 +1904,15 @@ namespace AeroGuard.DataAccess.Data.Migrations
                     b.HasOne("AeroGuard.DataAccess.Identity.ApplicationUser", null)
                         .WithMany()
                         .HasForeignKey("ReviewerUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AeroGuard.Models.Entities.EmailOutboxEntry", b =>
+                {
+                    b.HasOne("AeroGuard.DataAccess.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
@@ -2025,6 +2189,11 @@ namespace AeroGuard.DataAccess.Data.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("AeroGuard.Models.Entities.AccountSecurityEvent", b =>
+                {
+                    b.Navigation("FieldChanges");
                 });
 #pragma warning restore 612, 618
         }

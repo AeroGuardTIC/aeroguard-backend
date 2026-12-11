@@ -13,6 +13,7 @@ public record PromoteRequest(string? Reason);
 public record AccountStatusRequest(string? Status, string? Reason);
 public record AssistedResetRequest(string? VerificationMethod, string? Reference);
 public record PhiTransferRequest(string? UnitCode, string? Reason);
+public record OfficerEmailCorrectionRequest(string? Email, string? VerificationMethod, string? Reference);
 
 [ApiController]
 [Route("api/v1/accounts")]
@@ -76,6 +77,15 @@ public class AccountsController(IAccountService accounts) : ControllerBase
     public async Task<IActionResult> Transfer(string publicUid, PhiTransferRequest? request, CancellationToken ct)
     {
         var result = await accounts.TransferPhiAsync(User.GetUserId(), publicUid, request?.UnitCode, request?.Reason, ct);
+        return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
+    }
+
+    /// <summary>F-plan #8: officer-assisted correction of an unverified address. The address stays unverified.</summary>
+    [HttpPost("{publicUid}/email")]
+    [Authorize(Roles = $"{RoleKeys.SuperAdmin},{RoleKeys.Sphi}")]
+    public async Task<IActionResult> CorrectEmail(string publicUid, OfficerEmailCorrectionRequest? request, CancellationToken ct)
+    {
+        var result = await accounts.CorrectEmailAsync(User.GetUserId(), publicUid, request?.Email, request?.VerificationMethod, request?.Reference, ct);
         return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result);
     }
 

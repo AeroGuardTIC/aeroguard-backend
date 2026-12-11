@@ -138,6 +138,27 @@ public class AuthController(IAuthService auth, IAccountRecoveryService recovery,
         return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result.Error, result.Detail);
     }
 
+    /// <summary>F4: a verified account asks to move to a new address (current password required); a link goes to the new one.</summary>
+    [HttpPost("email/change")]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    public async Task<IActionResult> RequestEmailChange(CorrectEmailRequest request, CancellationToken ct)
+    {
+        NoStore();
+        var result = await recovery.RequestEmailChangeAsync(User.GetUserId(), request.CurrentPassword ?? "", request.Email ?? "", ct);
+        return result.Succeeded ? Accepted(result.Value) : ApiProblems.From(result.Error, result.Detail);
+    }
+
+    /// <summary>F4: the link from the new mailbox makes it the account's verified address; every session ends.</summary>
+    [HttpPost("email/change/confirm")]
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.Auth)]
+    public async Task<IActionResult> ConfirmEmailChange(ConfirmEmailRequest request, CancellationToken ct)
+    {
+        NoStore();
+        var result = await recovery.ConfirmEmailChangeAsync(request.PublicUid ?? "", request.Token ?? "", ct);
+        return result.Succeeded ? NoContent() : ApiProblems.From(result.Error, result.Detail);
+    }
+
     [HttpPost("email/confirm")]
     [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.Auth)]

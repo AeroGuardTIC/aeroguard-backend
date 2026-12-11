@@ -92,6 +92,7 @@ public class AccountService(
         db.AccountSecurityEvents.Add(new AccountSecurityEvent
         {
             UserId = target.Id, ActorUserId = actor.Id, EventType = "ROLE_CHANGED", Detail = "PHI->SPH", OccurredAtUtc = now,
+            FieldChanges = [AuditValues.Safe("Role", RoleKeys.Phi, RoleKeys.Sphi)],
         });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
@@ -157,6 +158,7 @@ public class AccountService(
                 "D22: this is the last active SPHI of the unit and it still has active PHIs. Transfer the PHIs to another unit first.");
 
         var now = clock.GetUtcNow().UtcDateTime;
+        var oldStatus = target.AccountStatus;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         target.AccountStatus = wanted.Value;
         var updated = await users.UpdateAsync(target);
@@ -174,6 +176,7 @@ public class AccountService(
         {
             UserId = target.Id, ActorUserId = actorId, OccurredAtUtc = now,
             EventType = wanted == AccountStatus.Disabled ? "ACCOUNT_DISABLED" : "ACCOUNT_ENABLED", Detail = reason.Trim(),
+            FieldChanges = [AuditValues.Safe("AccountStatus", Upper(oldStatus), Upper(wanted.Value))],
         });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
@@ -198,6 +201,7 @@ public class AccountService(
 
         var now = clock.GetUtcNow().UtcDateTime;
         var temporary = PasswordRules.GenerateTemporary();
+        var changes = CredentialResetChanges(target!, now);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // Remove + add both rotate the security stamp, so every existing access token dies at its next request.
         var removed = await users.RemovePasswordAsync(target!);
@@ -218,6 +222,7 @@ public class AccountService(
         {
             UserId = target.Id, ActorUserId = actorId, EventType = "ACCOUNT_RESET", OccurredAtUtc = now,
             Detail = $"{targetRole}; identity verified: {method}; request ref: {reference}", // officer = ActorUserId, time = OccurredAtUtc
+            FieldChanges = changes,
         });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
@@ -251,6 +256,7 @@ public class AccountService(
 
         var now = clock.GetUtcNow().UtcDateTime;
         var temporary = PasswordRules.GenerateTemporary();
+        var changes = CredentialResetChanges(target, now);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // Remove + add both rotate the security stamp, so every existing access token dies at its next request.
         if (!(await users.RemovePasswordAsync(target)).Succeeded || !(await users.AddPasswordAsync(target, temporary)).Succeeded)
@@ -266,6 +272,9 @@ public class AccountService(
         {
             UserId = target.Id, ActorUserId = null, EventType = "SUPERADMIN_OFFLINE_RECOVERY", OccurredAtUtc = now,
             Detail = $"approval: {approvalRef}; operator: {operatorName}; reason: {reason}", // <= 400 by the limits above
+            // F10: console work is a MAINTAINER action, never an anonymous one.
+            ActorKind = AuditActorKinds.Maintainer, ProcessName = "console --recover-superadmin",
+            MaintainerRef = operatorName, ApprovalRef = approvalRef, FieldChanges = changes,
         });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
@@ -280,11 +289,85 @@ public class AccountService(
         // shortcut: newest 300 only; add paging/filters when the history grows.
         var rows = await (from e in db.AccountSecurityEvents
                           orderby e.Id descending
-                          select new AccountAuditDto(e.OccurredAtUtc,
-                              db.Users.Where(u => u.Id == e.ActorUserId).Select(u => u.PublicUid).FirstOrDefault(),
-                              db.Users.Where(u => u.Id == e.UserId).Select(u => u.PublicUid).FirstOrDefault(),
-                              e.EventType, e.Detail)).Take(300).ToListAsync(ct);
-        return ServiceResult<IReadOnlyList<AccountAuditDto>>.Ok(rows);
+                          select new
+                          {
+                              e.Id, e.OccurredAtUtc, e.EventType, e.Detail, e.ActorKind, e.ProcessName, e.MaintainerRef, e.ApprovalRef,
+                              ActorUid = db.Users.Where(u => u.Id == e.ActorUserId).Select(u => u.PublicUid).FirstOrDefault(),
+                              TargetUid = db.Users.Where(u => u.Id == e.UserId).Select(u => u.PublicUid).FirstOrDefault(),
+                              InitiatedByUid = db.Users.Where(u => u.Id == e.InitiatedByUserId).Select(u => u.PublicUid).FirstOrDefault(),
+                          }).Take(300).AsNoTracking().ToListAsync(ct);
+        var ids = rows.Select(r => r.Id).ToList();
+        var changes = (await db.AuditFieldChanges.AsNoTracking().Where(c => ids.Contains(c.AccountSecurityEventId))
+                .OrderBy(c => c.Id).ToListAsync(ct))
+            .ToLookup(c => c.AccountSecurityEventId,
+                c => new AuditFieldChangeDto(c.FieldName, c.OldValue, c.NewValue, c.ValuePolicy));
+        return ServiceResult<IReadOnlyList<AccountAuditDto>>.Ok(rows.Select(r => new AccountAuditDto(
+            r.OccurredAtUtc, r.ActorUid, r.TargetUid, r.EventType, r.Detail,
+            r.ActorKind, r.InitiatedByUid, r.ProcessName, r.MaintainerRef, r.ApprovalRef, changes[r.Id].ToList())).ToList());
+    }
+
+    /// <summary>
+    /// F-plan #8: an officer who may reset the account (S06 §06.2) corrects its still-unverified address after an
+    /// identity check (method + request reference, as for assisted reset). The address stays unverified: only the
+    /// account holder's own confirmation link verifies it. A verified address is changed by the holder (F4) only.
+    /// </summary>
+    public async Task<ServiceResult<AccountRowDto>> CorrectEmailAsync(Guid actorId, string publicUid, string? email,
+        string? verificationMethod, string? reference, CancellationToken ct = default)
+    {
+        var method = verificationMethod?.Trim().ToUpperInvariant();
+        reference = reference?.Trim();
+        if (method is null || !VerificationMethods.Contains(method))
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.Validation, "Choose how the person's identity was verified (phone or in person).");
+        if (string.IsNullOrEmpty(reference) || reference.Length is < 3 or > 64 || !reference.All(c => char.IsAsciiLetterOrDigit(c) || " ._/#:-".Contains(c)))
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.Validation, "Enter the request reference (3–64 letters, digits or . _ / # : -).");
+        var ruleError = GmailRules.Validate(email);
+        if (ruleError is not null)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.Validation, ruleError);
+        email = email!.Trim();
+
+        var (target, _, fail) = await ManageableAsync<AccountRowDto>(actorId, publicUid, ct);
+        if (fail is not null)
+            return fail;
+        if (target!.EmailConfirmed)
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.InvalidState,
+                "This address is verified. Only the account holder can change it, from Profile & Security.");
+        var normalized = users.NormalizeEmail(email);
+        if (await db.Users.AnyAsync(u => u.Id != target.Id && (u.NormalizedEmail == normalized || u.PendingNormalizedEmail == normalized), ct))
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.Conflict, "This Gmail address is already used by another account.");
+        if (string.Equals(target.NormalizedEmail, normalized, StringComparison.Ordinal))
+            return ServiceResult<AccountRowDto>.Fail(ServiceError.InvalidState, "The account already has this address.");
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        List<AuditFieldChange> changes = [AuditValues.Email("Email", target.Email, email)];
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // NormalizedEmail is part of the verification-token purpose, so earlier links to the old address stop working.
+        target.Email = email;
+        target.NormalizedEmail = normalized;
+        target.EmailConfirmed = false;
+        if (!(await users.UpdateAsync(target)).Succeeded)
+            return await FailConflictAsync<AccountRowDto>(tx, ct);
+        db.AccountSecurityEvents.Add(new AccountSecurityEvent
+        {
+            UserId = target.Id, ActorUserId = actorId, EventType = "EMAIL_CORRECTED_BY_OFFICER", OccurredAtUtc = now,
+            Detail = $"unverified address corrected; identity verified: {method}; request ref: {reference}",
+            FieldChanges = changes,
+        });
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ServiceResult<AccountRowDto>.Ok((await RowsAsync(null, target.Id, ct)).Single());
+    }
+
+    private static string Upper(AccountStatus status) => status.ToString().ToUpperInvariant();
+
+    /// <summary>Field changes of an assisted / offline credential reset. The new temporary secret is never recorded.</summary>
+    private static List<AuditFieldChange> CredentialResetChanges(ApplicationUser target, DateTime now)
+    {
+        List<AuditFieldChange> changes = [];
+        if (!target.MustChangePassword)
+            changes.Add(AuditValues.Safe("MustChangePassword", false, true));
+        if (target.LockoutEnd is { } end && end.UtcDateTime > now)
+            changes.Add(AuditValues.Safe("LockedOut", true, false));
+        return changes;
     }
 
     /// <summary>
@@ -342,6 +425,7 @@ public class AccountService(
         {
             UserId = target.Id, ActorUserId = actor.Id, EventType = "PHI_TRANSFERRED", OccurredAtUtc = now,
             Detail = $"{from} -> {to.Code}; grants revoked: {revoked.Count}; reason: {reason.Trim()}",
+            FieldChanges = [AuditValues.Safe("OrganizationUnit", from, to.Code)], // F10 field-level audit (M16)
         });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
@@ -465,6 +549,9 @@ public class AccountService(
         db.AccountSecurityEvents.Add(new AccountSecurityEvent
         {
             UserId = user.Id, ActorUserId = actorId, EventType = "ACCOUNT_CREATED", Detail = roleKey, OccurredAtUtc = now,
+            FieldChanges = user.Email is null
+                ? [AuditValues.Safe("Role", null, roleKey)]
+                : [AuditValues.Safe("Role", null, roleKey), AuditValues.Email("Email", null, user.Email)],
         });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
