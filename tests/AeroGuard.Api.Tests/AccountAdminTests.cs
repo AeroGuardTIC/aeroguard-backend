@@ -82,7 +82,8 @@ public class AccountAdminTests(AeroGuardApiFactory factory) : MediaTestBase(fact
     public async Task Reset_issues_a_one_time_temporary_password_and_the_old_one_stops_working()
     {
         await Factory.EnsureSeededAsync();
-        var sphiUser = await Factory.CreateUserAsync(RoleKeys.Sphi);
+        // Decision 5: officers executing assisted resets must have verified their own email.
+        var sphiUser = await Factory.CreateUserAsync(RoleKeys.Sphi, $"reset.officer.{Guid.NewGuid():N}@gmail.com", emailConfirmed: true);
         var sphiUid = sphiUser.PublicUid;
         var sphi = await LoginAsync(sphiUser);
         var phiUser = await Factory.CreateUserAsync(RoleKeys.Phi);
