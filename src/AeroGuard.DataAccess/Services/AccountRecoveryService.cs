@@ -144,6 +144,33 @@ public class AccountRecoveryService(
         return ServiceResult.Ok();
     }
 
+    public async Task<ServiceResult> SendAccountCreatedMailAsync(Guid userId, string temporaryPassword, CancellationToken ct = default)
+    {
+        var user = await users.FindByIdAsync(userId.ToString());
+        if (user is null || user.AccountStatus != AccountStatus.Active || string.IsNullOrWhiteSpace(user.Email) || user.EmailConfirmed
+            || !user.MustChangePassword || string.IsNullOrWhiteSpace(temporaryPassword) || string.IsNullOrWhiteSpace(_opt.FrontendBaseUrl))
+            return ServiceResult.Fail(ServiceError.InvalidState, "The account e-mail could not be sent.");
+        if (await RecentMailsAsync(user.Id, ct) >= _opt.MaxMailsPerAccountPerHour)
+            return ServiceResult.Fail(ServiceError.InvalidState, "Too many e-mails were sent for this account. Try again later.");
+
+        await QueueMailAsync(user.Id, EmailOutboxKinds.EmailVerification, Event(user.Id, "ACCOUNT_CREDENTIAL_EMAIL_QUEUED"),
+            user.Email, "Your AeroGuard account",
+            $"""
+             Hello {user.FullName},
+
+             An AeroGuard account was created for you.
+
+             UserID: {user.PublicUid}
+             Temporary password: {temporaryPassword}
+
+             Sign in here: {_opt.FrontendBaseUrl!.TrimEnd('/')}/login
+
+             You must choose a new password at your first sign-in. The temporary password stops working after 72 hours.
+             Sign in with the UserID above. Do not forward this message, and delete it after your first sign-in.
+             """, ct);
+        return ServiceResult.Ok();
+    }
+
     public async Task<ServiceResult> ConfirmEmailAsync(string publicUid, string token, CancellationToken ct = default)
     {
         var user = PublicUid.IsValid(publicUid?.Trim() ?? "") && !string.IsNullOrEmpty(token) && token.Length <= 2048

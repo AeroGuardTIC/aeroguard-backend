@@ -17,7 +17,7 @@ public record OfficerEmailCorrectionRequest(string? Email, string? VerificationM
 
 [ApiController]
 [Route("api/v1/accounts")]
-public class AccountsController(IAccountService accounts) : ControllerBase
+public class AccountsController(IAccountService accounts, AeroGuard.Business.Auth.IAccountRecoveryService recovery) : ControllerBase
 {
     [HttpPost("sphi")]
     [Authorize(Roles = RoleKeys.SuperAdmin)]
@@ -25,7 +25,7 @@ public class AccountsController(IAccountService accounts) : ControllerBase
     {
         var result = await accounts.CreateSphiAsync(User.GetUserId(),
             new CreateSphiCommand(request.FullName ?? "", request.Email ?? "", request.OrganizationUnitCode ?? ""), ct);
-        return Created(result);
+        return await CreatedAsync(result, ct);
     }
 
     [HttpPost("phi")]
@@ -33,7 +33,7 @@ public class AccountsController(IAccountService accounts) : ControllerBase
     public async Task<IActionResult> CreatePhi(CreatePhiRequest request, CancellationToken ct)
     {
         var result = await accounts.CreatePhiAsync(User.GetUserId(), new CreatePhiCommand(request.FullName ?? "", request.Email), ct);
-        return Created(result);
+        return await CreatedAsync(result, ct);
     }
 
     /// <summary>R7 (DEC-B2): units for the SA's Create SPHI form. Code and name only; creation still validates the code.</summary>
@@ -112,13 +112,18 @@ public class AccountsController(IAccountService accounts) : ControllerBase
         return result.Succeeded ? Ok(result.Value) : ApiProblems.From(result.Error, result.Detail);
     }
 
-    private IActionResult Created(Business.Common.ServiceResult<CreatedAccount> result)
+    private async Task<IActionResult> CreatedAsync(Business.Common.ServiceResult<CreatedAccount> result, CancellationToken ct)
     {
         if (!result.Succeeded || result.Value is null)
             return ApiProblems.From(result.Error, result.Detail);
         // The temporary secret appears only in this originating response (D57); never cache it.
         Response.Headers.CacheControl = "no-store";
         var a = result.Value;
-        return StatusCode(StatusCodes.Status201Created, new { a.PublicUid, a.RoleKey, a.TemporaryPassword });
+        // Option C (Abi-approved): also mail UserID + temporary password + sign-in link to the address on the new account.
+        // Best effort; the account already exists and the secret is still shown here once.
+        var mailed = false;
+        try { mailed = (await recovery.SendAccountCreatedMailAsync(a.Id, a.TemporaryPassword, ct)).Succeeded; }
+        catch (Exception ex) when (ex is not OperationCanceledException) { mailed = false; }
+        return StatusCode(StatusCodes.Status201Created, new { a.PublicUid, a.RoleKey, a.TemporaryPassword, CredentialMailQueued = mailed });
     }
 }
