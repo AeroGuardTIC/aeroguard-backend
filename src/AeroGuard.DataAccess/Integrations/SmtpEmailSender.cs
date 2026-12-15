@@ -11,7 +11,7 @@ namespace AeroGuard.DataAccess.Integrations;
 /// SMTP over STARTTLS (System.Net.Mail: EnableSsl on port 587). App Password authentication only; OAuth 2.0 would need
 /// another library (not approved). Logs never contain the body, links, tokens or credentials.
 /// </summary>
-public sealed class SmtpEmailSender(IOptions<EmailOptions> options, ILogger<SmtpEmailSender> log) : IEmailSender
+public sealed class SmtpEmailSender(IOptions<EmailOptions> options, ILogger<SmtpEmailSender> log, IRecipientAuthorizer? authorizer = null) : IEmailSender
 {
     public async Task<EmailSendOutcome> SendAsync(EmailMessage message, CancellationToken ct = default)
     {
@@ -21,10 +21,35 @@ public sealed class SmtpEmailSender(IOptions<EmailOptions> options, ILogger<Smtp
             log.LogWarning("E-mail not sent: delivery is disabled or not configured");
             return EmailSendOutcome.Disabled;
         }
+        // Precedence: Disabled/invalid (above) > AllowAllRecipients / fixed allowlist (IsAllowedRecipient) > AccountBound > refusal.
+        // AccountBound only ever ADDS recipients on top of the fixed allowlist; it never overrides Disabled and never trusts the message itself.
         if (!o.IsAllowedRecipient(message.To))
         {
-            log.LogWarning("E-mail not sent: recipient is not on the controlled-testing allowlist");
-            return EmailSendOutcome.RecipientNotAllowed;
+            if (!o.IsAccountBound)
+            {
+                log.LogWarning("E-mail not sent: recipient is not on the controlled-testing allowlist");
+                return EmailSendOutcome.RecipientNotAllowed;
+            }
+            RecipientDecision decision;
+            try
+            {
+                decision = authorizer is null ? RecipientDecision.NotBound : await authorizer.AuthorizeAsync(message, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogError("E-mail not sent: recipient authorization failed ({Type})", ex.GetType().Name);
+                return EmailSendOutcome.Failed;
+            }
+            if (decision == RecipientDecision.Error)
+            {
+                log.LogError("E-mail not sent: recipient authorization could not be completed");
+                return EmailSendOutcome.Failed;
+            }
+            if (decision != RecipientDecision.Authorized)
+            {
+                log.LogWarning("E-mail not sent: recipient is not bound to the account, kind and request of this message");
+                return EmailSendOutcome.RecipientNotAccountBound;
+            }
         }
 
         using var mail = new MailMessage(o.From!, message.To, message.Subject, message.TextBody) { IsBodyHtml = false };

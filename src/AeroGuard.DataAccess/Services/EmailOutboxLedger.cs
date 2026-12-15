@@ -16,6 +16,7 @@ public class EmailOutboxLedger(AeroGuardDbContext db, TimeProvider clock)
             EmailSendOutcome.Sent => (EmailOutboxStatuses.Sent, "SENT"),
             EmailSendOutcome.Disabled => (EmailOutboxStatuses.Disabled, "SMTP_DISABLED"),
             EmailSendOutcome.RecipientNotAllowed => (EmailOutboxStatuses.NotAllowed, "NOT_ALLOWLISTED"),
+            EmailSendOutcome.RecipientNotAccountBound => (EmailOutboxStatuses.NotAllowed, "NOT_ACCOUNT_BOUND"),
             _ => (EmailOutboxStatuses.Failed, errorType is null ? "SEND_FAILED" : Cut("ERROR_" + errorType)),
         };
         await db.EmailOutboxEntries.Where(e => e.Id == entryId && e.Status == EmailOutboxStatuses.Queued)
@@ -25,6 +26,17 @@ public class EmailOutboxLedger(AeroGuardDbContext db, TimeProvider clock)
                 .SetProperty(e => e.Attempts, e => e.Attempts + 1)
                 .SetProperty(e => e.LastAttemptAtUtc, now)
                 .SetProperty(e => e.CompletedAtUtc, now), ct);
+    }
+
+    /// <summary>
+    /// Duplicate-dispatch guard: only the first caller can claim a still-QUEUED entry (LastAttemptAtUtc is NULL until then).
+    /// The entry stays QUEUED until its outcome is recorded; a claimed entry lost to a crash is closed as LOST_ON_RESTART.
+    /// </summary>
+    public async Task<bool> TryClaimAsync(long entryId, CancellationToken ct = default)
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        return await db.EmailOutboxEntries.Where(e => e.Id == entryId && e.Status == EmailOutboxStatuses.Queued && e.LastAttemptAtUtc == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.LastAttemptAtUtc, now), ct) == 1;
     }
 
     public Task MarkDroppedAsync(long entryId, string code, CancellationToken ct = default)
