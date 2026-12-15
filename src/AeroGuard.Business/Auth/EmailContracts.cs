@@ -106,6 +106,12 @@ public interface IAccountRecoveryService
     Task<ServiceResult> SendEmailVerificationAsync(Guid userId, CancellationToken ct = default);
     Task<ServiceResult> ConfirmEmailAsync(string publicUid, string token, CancellationToken ct = default);
 
+    /// <summary>Abi-approved (Option C): mails the UserID, the one-time temporary password and the sign-in link to the address
+    /// recorded on a just-created, still-unverified account. Best effort: the account exists either way and the
+    /// temporary password is still shown once to the creator. Uses the EMAIL_VERIFICATION ledger kind (own unverified
+    /// address) so the account-bound authorizer applies and no schema change is needed.</summary>
+    Task<ServiceResult> SendAccountCreatedMailAsync(Guid userId, string temporaryPassword, CancellationToken ct = default);
+
     /// <summary>F4: a verified account asks to move to a new address after re-proving its password. The new address is
     /// stored as pending and gets a confirmation link; the current address keeps working and is told about the request.</summary>
     Task<ServiceResult<UserProfile>> RequestEmailChangeAsync(Guid userId, string currentPassword, string email, CancellationToken ct = default);

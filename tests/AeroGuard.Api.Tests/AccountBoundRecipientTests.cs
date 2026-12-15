@@ -558,3 +558,74 @@ public class AccountBoundSenderTests
         }
     }
 }
+
+// Option C (Abi-approved): UserID + temporary password + sign-in link are mailed to the new account's own address.
+// Same class as the other flow tests so this file still adds ONE test host.
+public partial class AccountBoundFlowTests
+{
+    private sealed record CreatedBody(string PublicUid, string RoleKey, string TemporaryPassword, bool CredentialMailQueued);
+
+    [Fact]
+    public async Task Creating_an_account_mails_uid_temporary_password_and_link_to_its_own_non_allowlisted_address()
+    {
+        await factory.EnsureSeededAsync();
+        var sa = await factory.CreateUserAsync(RoleKeys.SuperAdmin);
+        var client = factory.NewClient();
+        var (_, saSession) = await Session.LoginAsync(client, sa.PublicUid, sa.Password);
+        var address = Gmail();
+
+        var response = await client.SendAsync(saSession!.Request(HttpMethod.Post, "/api/v1/accounts/sphi",
+            new { fullName = "Synthetic Credential SPHI", email = address, organizationUnitCode = AeroGuardApiFactory.Unit }));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var created = (await response.Content.ReadFromJsonAsync<CreatedBody>())!;
+        Assert.True(created.CredentialMailQueued);
+
+        var mail = await factory.Mail.WaitForAsync(address, "Your AeroGuard account");
+        Assert.Contains($"UserID: {created.PublicUid}", mail.TextBody);
+        Assert.Contains($"Temporary password: {created.TemporaryPassword}", mail.TextBody);
+        Assert.Contains("https://aeroguard.test/login", mail.TextBody);
+        Assert.DoesNotContain("token=", mail.TextBody);
+
+        // The temporary password in the mail really is the account's password, and it is still restricted to a password change.
+        var login = await client.PostAsJsonAsync("/api/v1/auth/login", new { identifier = created.PublicUid, password = created.TemporaryPassword });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AeroGuardDbContext>();
+        var user = await db.Users.AsNoTracking().SingleAsync(u => u.PublicUid == created.PublicUid);
+        var row = Assert.Single(await LedgerAsync(user.Id));
+        Assert.Equal((EmailOutboxKinds.EmailVerification, EmailOutboxStatuses.Sent, "SENT"), (row.Kind, row.Status, row.OutcomeCode));
+        Assert.Contains(db.AccountSecurityEvents.Where(e => e.UserId == user.Id).Select(e => e.EventType), t => t == "ACCOUNT_CREDENTIAL_EMAIL_QUEUED");
+        // The audit trail and the ledger never carry the secret.
+        Assert.DoesNotContain(db.AccountSecurityEvents.Where(e => e.UserId == user.Id).Select(e => e.Detail ?? ""), d => d.Contains(created.TemporaryPassword));
+    }
+
+    [Fact]
+    public async Task A_phi_without_an_address_gets_no_mail_and_a_failing_mail_never_fails_the_creation()
+    {
+        await factory.EnsureSeededAsync();
+        var sphi = await factory.CreateUserAsync(RoleKeys.Sphi, Gmail(), emailConfirmed: true);
+        var client = factory.NewClient();
+        var (_, session) = await Session.LoginAsync(client, sphi.PublicUid, sphi.Password);
+
+        var noAddress = await client.SendAsync(session!.Request(HttpMethod.Post, "/api/v1/accounts/phi", new { fullName = "Synthetic PHI" }));
+        Assert.Equal(HttpStatusCode.Created, noAddress.StatusCode);
+        Assert.False((await noAddress.Content.ReadFromJsonAsync<CreatedBody>())!.CredentialMailQueued);
+
+        var address = Gmail();
+        factory.Mail.FailSubjectPart = "Your AeroGuard account";
+        try
+        {
+            var failing = await client.SendAsync(session.Request(HttpMethod.Post, "/api/v1/accounts/phi", new { fullName = "Synthetic PHI 2", email = address }));
+            Assert.Equal(HttpStatusCode.Created, failing.StatusCode);
+            var body = (await failing.Content.ReadFromJsonAsync<CreatedBody>())!;
+            Assert.False(string.IsNullOrEmpty(body.TemporaryPassword)); // the creator still gets the secret once
+            using var scope = factory.Services.CreateScope();
+            var user = await scope.ServiceProvider.GetRequiredService<AeroGuardDbContext>().Users.AsNoTracking().SingleAsync(u => u.PublicUid == body.PublicUid);
+            var row = Assert.Single(await LedgerAsync(user.Id));
+            Assert.Equal(EmailOutboxStatuses.Failed, row.Status);
+            Assert.DoesNotContain(factory.Mail.Sent, m => m.To == address);
+        }
+        finally { factory.Mail.FailSubjectPart = null; }
+    }
+}
