@@ -194,6 +194,56 @@ public partial class AccountBoundFlowTests(AccountBoundApiFactory factory) : ICl
     }
 }
 
+public partial class AccountBoundFlowTests
+{
+    private async Task<List<EmailMessage>> WaitManyAsync(string to, string subjectPart, int count)
+    {
+        for (var i = 0; i < 120; i++)
+        {
+            var all = factory.Mail.Sent.Where(x => x.To == to && x.Subject.Contains(subjectPart)).ToList();
+            if (all.Count >= count)
+                return all;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException($"Expected {count} '{subjectPart}' mails.");
+    }
+
+    [Fact]
+    public async Task Repeating_the_request_for_the_same_pending_address_keeps_earlier_links_valid_until_one_is_used()
+    {
+        var (old, pending) = (Gmail(), Gmail());
+        var user = await factory.CreateUserAsync(RoleKeys.Sphi, old, emailConfirmed: true);
+        var client = factory.NewClient();
+        var (_, s) = await Session.LoginAsync(client, user.PublicUid, user.Password);
+        for (var i = 0; i < 2; i++)
+            Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(s!.Request(HttpMethod.Post, "/api/v1/auth/email/change", new { currentPassword = user.Password, email = pending }))).StatusCode);
+        var mails = await WaitManyAsync(pending, "Confirm your new", 2);
+        var (u1, t1) = ParseLink(mails[0], "confirm-email-change");
+        var (u2, t2) = ParseLink(mails[1], "confirm-email-change");
+        Assert.NotEqual(t1, t2); // two distinct tokens for the same pending address (documented behaviour, both reach the same mailbox)
+
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync("/api/v1/auth/email/change/confirm", new { publicUid = u1, token = t1 })).StatusCode);
+        // The first redemption cleared the pending address, so the other link is dead (single use across the pair).
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/v1/auth/email/change/confirm", new { publicUid = u2, token = t2 })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Replacing_the_pending_address_kills_the_earlier_link_and_the_earlier_mail_cannot_be_authorized_again()
+    {
+        var (old, first, second) = (Gmail(), Gmail(), Gmail());
+        var user = await factory.CreateUserAsync(RoleKeys.Phi, old, emailConfirmed: true);
+        var client = factory.NewClient();
+        var (_, s) = await Session.LoginAsync(client, user.PublicUid, user.Password);
+        foreach (var address in new[] { first, second })
+            Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(s!.Request(HttpMethod.Post, "/api/v1/auth/email/change", new { currentPassword = user.Password, email = address }))).StatusCode);
+        var (uFirst, tFirst) = ParseLink(await WaitMailAsync(user.Id, first, "Confirm your new"), "confirm-email-change");
+        var (uSecond, tSecond) = ParseLink(await WaitMailAsync(user.Id, second, "Confirm your new"), "confirm-email-change");
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/v1/auth/email/change/confirm", new { publicUid = uFirst, token = tFirst })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync("/api/v1/auth/email/change/confirm", new { publicUid = uSecond, token = tSecond })).StatusCode);
+    }
+}
+
 // ---- Direct tests of the authorization decision against synthetic accounts and synthetic ledger rows (test catalog only). ----
 // They live in the same class as the flow tests so this file adds ONE test host, not two: every host start closes older
 // QUEUED ledger rows as LOST_ON_RESTART (EmailOutboxLedger.CloseLostAsync), which other suites' synthetic rows are exposed to.
