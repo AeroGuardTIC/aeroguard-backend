@@ -63,6 +63,7 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.AddSingleton<EmailOutbox>();
         services.AddSingleton<IEmailOutbox>(sp => sp.GetRequiredService<EmailOutbox>());
+        services.AddSingleton<IRecipientAuthorizer, RecipientAuthorizer>();
         services.TryAddSingleton<IEmailSender, SmtpEmailSender>();
         services.AddScoped<IAccountRecoveryService, AccountRecoveryService>();
         services.AddScoped<EmailOutboxLedger>();
