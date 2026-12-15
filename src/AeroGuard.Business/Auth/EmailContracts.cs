@@ -13,7 +13,7 @@ public enum RecipientDecision { Authorized, NotBound, Error }
 /// <summary>
 /// Account-bound recipient authorization (Abi-approved, Dec 2026): decides, from the outbox entry (kind, account) and the
 /// account's CURRENT state, whether a message may go to its recipient. Only consulted when Email:RecipientPolicy=AccountBound
-/// and the fixed allowlist did not already allow the recipient. Fail closed: any doubt is NotBound or Error, never Authorized.
+/// (the fixed allowlist is not consulted under that policy). Fail closed: any doubt is NotBound or Error, never Authorized.
 /// </summary>
 public interface IRecipientAuthorizer
 {
@@ -57,7 +57,7 @@ public class EmailOptions
     public string? Password { get; set; }          // Gmail App Password: user-secrets / environment only
     public string[] AllowedRecipients { get; set; } = [];
     public bool AllowAllRecipients { get; set; }
-    /// <summary>"Allowlist" (default: fixed recipients only) or "AccountBound" (additionally: the account's own recorded address for the mail kind).</summary>
+    /// <summary>"Allowlist" (default and rollback: AllowAllRecipients / the fixed allowlist) or "AccountBound" (only the account's own recorded address for the mail kind; the fixed allowlist is not consulted).</summary>
     public string RecipientPolicy { get; set; } = RecipientPolicies.Allowlist;
     public int SendTimeoutSeconds { get; set; } = 20;
 
@@ -80,6 +80,8 @@ public class EmailOptions
             return "Email:FrontendBaseUrl must be an absolute https URL (http only for localhost).";
         if (RecipientPolicy is not (RecipientPolicies.Allowlist or RecipientPolicies.AccountBound))
             return "Email:RecipientPolicy must be Allowlist or AccountBound.";
+        if (IsAccountBound && AllowAllRecipients)
+            return "Email:AllowAllRecipients cannot be combined with Email:RecipientPolicy=AccountBound.";
         if (Mode == ModeDisabled)
             return null;
         if (Mode != ModeSmtp)

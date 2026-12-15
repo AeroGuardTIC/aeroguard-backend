@@ -135,7 +135,8 @@ public class AccountAuditOutboxTests(RecoveryApiFactory factory) : IClassFixture
         for (var i = 0; i < 100 && (await LedgerAsync(sphi.Id)).Any(e => e.Status == EmailOutboxStatuses.Queued); i++)
             await Task.Delay(50);
         var ledger = await LedgerAsync(sphi.Id);
-        Assert.Equal(new[] { EmailOutboxKinds.EmailChangeVerification, EmailOutboxKinds.EmailChangeNotice }, ledger.Select(e => e.Kind));
+        // D-1: the old-address notice is queued (and dispatched) before the confirmation mail.
+        Assert.Equal(new[] { EmailOutboxKinds.EmailChangeNotice, EmailOutboxKinds.EmailChangeVerification }, ledger.Select(e => e.Kind));
         Assert.Equal(1, factory.Mail.CountTo(newAddress)); // the pending address never got a reset mail
         Assert.All(ledger, e => Assert.Equal((EmailOutboxStatuses.Sent, "SENT", 1), (e.Status, e.OutcomeCode, e.Attempts)));
     }

@@ -21,15 +21,12 @@ public sealed class SmtpEmailSender(IOptions<EmailOptions> options, ILogger<Smtp
             log.LogWarning("E-mail not sent: delivery is disabled or not configured");
             return EmailSendOutcome.Disabled;
         }
-        // Precedence: Disabled/invalid (above) > AllowAllRecipients / fixed allowlist (IsAllowedRecipient) > AccountBound > refusal.
-        // AccountBound only ever ADDS recipients on top of the fixed allowlist; it never overrides Disabled and never trusts the message itself.
-        if (!o.IsAllowedRecipient(message.To))
+        // Precedence: Disabled/invalid (above) first. Then the policy decides, and the policies never mix:
+        //   Allowlist   (default / rollback): AllowAllRecipients or the fixed allowlist, exactly as before.
+        //   AccountBound: ONLY the account-bound authorizer decides; the static allowlist cannot authorize a recipient here
+        //                 (AllowAllRecipients together with AccountBound is rejected at startup by EmailOptions.Validate).
+        if (o.IsAccountBound)
         {
-            if (!o.IsAccountBound)
-            {
-                log.LogWarning("E-mail not sent: recipient is not on the controlled-testing allowlist");
-                return EmailSendOutcome.RecipientNotAllowed;
-            }
             RecipientDecision decision;
             try
             {
@@ -50,6 +47,11 @@ public sealed class SmtpEmailSender(IOptions<EmailOptions> options, ILogger<Smtp
                 log.LogWarning("E-mail not sent: recipient is not bound to the account, kind and request of this message");
                 return EmailSendOutcome.RecipientNotAccountBound;
             }
+        }
+        else if (!o.IsAllowedRecipient(message.To))
+        {
+            log.LogWarning("E-mail not sent: recipient is not on the controlled-testing allowlist");
+            return EmailSendOutcome.RecipientNotAllowed;
         }
 
         using var mail = new MailMessage(o.From!, message.To, message.Subject, message.TextBody) { IsBodyHtml = false };

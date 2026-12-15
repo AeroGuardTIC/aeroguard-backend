@@ -224,6 +224,17 @@ public class AccountRecoveryService(
         var token = await users.GenerateUserTokenAsync(user, TokenOptions.DefaultProvider, ChangePurpose(user));
         var requested = Event(user.Id, "EMAIL_CHANGE_VERIFICATION_QUEUED", self: true);
         requested.FieldChanges.Add(AuditValues.Email("PendingEmail", oldPending, email));
+        // D-1 (Abi): the old address is told FIRST. The dispatch worker is a single FIFO consumer, so the notice has been handed to
+        // SMTP (or has failed) before the confirmation link is even sent, which closes the confirmation-before-notice race.
+        await QueueMailAsync(user.Id, EmailOutboxKinds.EmailChangeNotice, null, user.Email, "AeroGuard e-mail change requested",
+            $"""
+             Hello {user.FullName},
+
+             A change of the e-mail address of your AeroGuard account {user.PublicUid} to {AuditValues.MaskEmail(email)} was requested.
+             This address stays in use until the new one is confirmed from its own mailbox.
+             If this was not you, change your password and contact your AeroGuard administrator immediately.
+             """, ct);
+
         await QueueMailAsync(user.Id, EmailOutboxKinds.EmailChangeVerification, requested, email, "Confirm your new AeroGuard e-mail address",
             $"""
              Hello {user.FullName},
@@ -234,14 +245,6 @@ public class AccountRecoveryService(
              {Link("confirm-email-change", user.PublicUid, token)}
 
              If you did not ask for this, ignore this e-mail: nothing changes.
-             """, ct);
-        await QueueMailAsync(user.Id, EmailOutboxKinds.EmailChangeNotice, null, user.Email, "AeroGuard e-mail change requested",
-            $"""
-             Hello {user.FullName},
-
-             A change of the e-mail address of your AeroGuard account {user.PublicUid} to {AuditValues.MaskEmail(email)} was requested.
-             This address stays in use until the new one is confirmed from its own mailbox.
-             If this was not you, change your password and contact your AeroGuard administrator immediately.
              """, ct);
 
         var roleKey = (await users.GetRolesAsync(user)).SingleOrDefault() ?? string.Empty;

@@ -26,20 +26,24 @@ namespace AeroGuard.Api.Tests;
 public sealed class PolicyCapturingEmailSender(IOptions<EmailOptions> options, IRecipientAuthorizer authorizer) : IEmailSender
 {
     public ConcurrentQueue<EmailMessage> Sent { get; } = new();
+    /// <summary>Failure injection: messages whose subject contains this text are reported as an SMTP failure (and not captured).</summary>
+    public volatile string? FailSubjectPart;
 
     public async Task<EmailSendOutcome> SendAsync(EmailMessage message, CancellationToken ct = default)
     {
         var o = options.Value;
-        if (!o.IsAllowedRecipient(message.To))
+        if (o.IsAccountBound)
         {
-            if (!o.IsAccountBound)
-                return EmailSendOutcome.RecipientNotAllowed;
             var d = await authorizer.AuthorizeAsync(message, ct);
             if (d == RecipientDecision.Error)
                 return EmailSendOutcome.Failed;
             if (d != RecipientDecision.Authorized)
                 return EmailSendOutcome.RecipientNotAccountBound;
         }
+        else if (!o.IsAllowedRecipient(message.To))
+            return EmailSendOutcome.RecipientNotAllowed;
+        if (FailSubjectPart is { } fail && message.Subject.Contains(fail))
+            return EmailSendOutcome.Failed;
         Sent.Enqueue(message);
         return EmailSendOutcome.Sent;
     }
@@ -55,6 +59,9 @@ public sealed class PolicyCapturingEmailSender(IOptions<EmailOptions> options, I
         }
         throw new TimeoutException($"No '{subjectPart}' e-mail was dispatched to the expected recipient.");
     }
+
+    public int IndexOf(string to, string subjectPart) =>
+        Sent.Select((m, i) => (m, i)).Where(x => x.m.To == to && x.m.Subject.Contains(subjectPart)).Select(x => x.i).DefaultIfEmpty(-1).First();
 
     public int CountTo(string to) => Sent.Count(x => x.To == to);
 }
@@ -206,6 +213,45 @@ public partial class AccountBoundFlowTests
             await Task.Delay(50);
         }
         throw new TimeoutException($"Expected {count} '{subjectPart}' mails.");
+    }
+
+    [Fact]
+    public async Task Old_address_notice_is_dispatched_before_the_confirmation_mail_and_the_ledger_agrees()
+    {
+        var (oldAddress, newAddress) = (Gmail(), Gmail());
+        var user = await factory.CreateUserAsync(RoleKeys.Sphi, oldAddress, emailConfirmed: true);
+        var client = factory.NewClient();
+        var (_, s) = await Session.LoginAsync(client, user.PublicUid, user.Password);
+        Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(s!.Request(HttpMethod.Post, "/api/v1/auth/email/change", new { currentPassword = user.Password, email = newAddress }))).StatusCode);
+        await WaitMailAsync(user.Id, newAddress, "Confirm your new");
+        await WaitMailAsync(user.Id, oldAddress, "change requested");
+
+        Assert.True(factory.Mail.IndexOf(oldAddress, "change requested") < factory.Mail.IndexOf(newAddress, "Confirm your new"), "notice is dispatched first");
+        var ledger = await LedgerAsync(user.Id);
+        Assert.Equal(new[] { EmailOutboxKinds.EmailChangeNotice, EmailOutboxKinds.EmailChangeVerification }, ledger.Select(e => e.Kind));
+        Assert.True(ledger[0].CompletedAtUtc <= ledger[1].CompletedAtUtc);
+    }
+
+    [Fact]
+    public async Task A_failed_old_address_notice_neither_blocks_nor_forges_the_confirmation_and_is_recorded_as_failed()
+    {
+        var (oldAddress, newAddress) = (Gmail(), Gmail());
+        var user = await factory.CreateUserAsync(RoleKeys.Phi, oldAddress, emailConfirmed: true);
+        var client = factory.NewClient();
+        var (_, s) = await Session.LoginAsync(client, user.PublicUid, user.Password);
+        factory.Mail.FailSubjectPart = "change requested";
+        try
+        {
+            Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(s!.Request(HttpMethod.Post, "/api/v1/auth/email/change", new { currentPassword = user.Password, email = newAddress }))).StatusCode);
+            var link = await WaitMailAsync(user.Id, newAddress, "Confirm your new");
+            var ledger = await LedgerAsync(user.Id);
+            var notice = Assert.Single(ledger, e => e.Kind == EmailOutboxKinds.EmailChangeNotice);
+            Assert.Equal((EmailOutboxStatuses.Failed, 1), (notice.Status, notice.Attempts));
+            Assert.Equal(0, factory.Mail.CountTo(oldAddress));
+            var (uid, token) = ParseLink(link, "confirm-email-change");
+            Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync("/api/v1/auth/email/change/confirm", new { publicUid = uid, token })).StatusCode);
+        }
+        finally { factory.Mail.FailSubjectPart = null; }
     }
 
     [Fact]
@@ -367,6 +413,42 @@ public partial class AccountBoundFlowTests
     }
 
     [Fact]
+    public async Task Process_interruption_closes_claimed_and_unclaimed_entries_as_lost_and_they_can_never_be_sent_afterwards()
+    {
+        // Start-up closes QUEUED rows older than the new process (EmailOutboxLedger.CloseLostAsync). The cut-off is placed in the year 2000
+        // so only this test's synthetic rows are affected; rows of other tests in the shared catalog are untouched.
+        var cutoff = new DateTime(2000, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+        var a = Gmail(); var b = Gmail();
+        var (_, unclaimed) = await ArrangeAsync(EmailOutboxKinds.PasswordReset, a, true);
+        var (_, claimed) = await ArrangeAsync(EmailOutboxKinds.PasswordReset, b, true);
+        var (_, afterRestart) = await ArrangeAsync(EmailOutboxKinds.PasswordReset, Gmail(), true);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AeroGuardDbContext>();
+            await db.EmailOutboxEntries.Where(e => e.Id == unclaimed || e.Id == claimed).ExecuteUpdateAsync(s => s.SetProperty(e => e.QueuedAtUtc, new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc)));
+            await db.EmailOutboxEntries.Where(e => e.Id == afterRestart).ExecuteUpdateAsync(s => s.SetProperty(e => e.QueuedAtUtc, new DateTime(2000, 1, 3, 0, 0, 0, DateTimeKind.Utc)));
+        }
+        using (var scope = factory.Services.CreateScope())
+            Assert.True(await scope.ServiceProvider.GetRequiredService<EmailOutboxLedger>().TryClaimAsync(claimed)); // dispatch had started, then the process died
+
+        using (var scope = factory.Services.CreateScope())
+            Assert.Equal(2, await scope.ServiceProvider.GetRequiredService<EmailOutboxLedger>().CloseLostAsync(cutoff));
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AeroGuardDbContext>();
+            var rows = await db.EmailOutboxEntries.AsNoTracking().Where(e => e.Id == unclaimed || e.Id == claimed || e.Id == afterRestart).ToDictionaryAsync(e => e.Id);
+            Assert.All(new[] { unclaimed, claimed }, id => Assert.Equal((EmailOutboxStatuses.Dropped, "LOST_ON_RESTART"), (rows[id].Status, rows[id].OutcomeCode)));
+            Assert.Equal(EmailOutboxStatuses.Queued, rows[afterRestart].Status); // queued after the new process started: untouched
+            var ledger = scope.ServiceProvider.GetRequiredService<EmailOutboxLedger>();
+            Assert.False(await ledger.TryClaimAsync(unclaimed));
+            Assert.False(await ledger.TryClaimAsync(claimed));
+        }
+        Assert.Equal(RecipientDecision.NotBound, await DecideAsync(a, unclaimed)); // a closed entry can never be authorized (no resend after restart)
+        Assert.Equal(RecipientDecision.NotBound, await DecideAsync(b, claimed));
+    }
+
+    [Fact]
     public async Task A_ledger_entry_can_be_claimed_only_once()
     {
         var (_, id) = await ArrangeAsync(EmailOutboxKinds.PasswordReset, Gmail(), true);
@@ -442,11 +524,17 @@ public class AccountBoundSenderTests
     }
 
     [Fact]
-    public async Task Fixed_allowlist_recipient_skips_the_authorizer_and_disabled_mode_overrides_everything()
+    public async Task Under_account_bound_the_static_allowlist_cannot_authorize_and_disabled_mode_overrides_everything()
     {
-        var a = new FixedAuthorizer(RecipientDecision.NotBound);
-        Assert.Equal(EmailSendOutcome.Failed, await Sender(Options_(RecipientPolicies.AccountBound), a).SendAsync(Msg("allowed@example.test"))); // reached SMTP
-        Assert.Equal(0, a.Calls);
+        // An address that is on the fixed allowlist but not bound to the message's account/kind is refused under AccountBound.
+        var refused = new FixedAuthorizer(RecipientDecision.NotBound);
+        Assert.Equal(EmailSendOutcome.RecipientNotAccountBound, await Sender(Options_(RecipientPolicies.AccountBound), refused).SendAsync(Msg("allowed@example.test")));
+        Assert.Equal(1, refused.Calls);
+        Assert.Equal(EmailSendOutcome.RecipientNotAccountBound, await Sender(Options_(RecipientPolicies.AccountBound), null).SendAsync(Msg("allowed@example.test")));
+        // ...and the same allowlisted address is still served under the separate Allowlist policy (rollback path).
+        Assert.Equal(EmailSendOutcome.Failed, await Sender(Options_(RecipientPolicies.Allowlist), refused).SendAsync(Msg("allowed@example.test"))); // reached SMTP
+        Assert.Equal(1, refused.Calls); // the authorizer was not consulted under Allowlist
+
         Assert.Equal(EmailSendOutcome.Disabled, await Sender(Options_(RecipientPolicies.AccountBound, EmailOptions.ModeDisabled), new FixedAuthorizer(RecipientDecision.Authorized)).SendAsync(Msg()));
     }
 
@@ -459,6 +547,9 @@ public class AccountBoundSenderTests
         var bound = Options_(RecipientPolicies.AccountBound); bound.AllowedRecipients = [];
         Assert.Null(bound.Validate());                                       // AccountBound does not
         Assert.False(bound.AllowAllRecipients);
+        bound.AllowAllRecipients = true;                                     // AccountBound + AllowAll could bypass the binding: rejected at startup
+        Assert.NotNull(bound.Validate());
+        Assert.NotNull(new EmailOptions { RecipientPolicy = RecipientPolicies.AccountBound, AllowAllRecipients = true }.Validate()); // also when Disabled
         foreach (var bad in new[] { "accountbound", "AllowAll", "", "Everyone" })
         {
             var o = Options_(bad);
